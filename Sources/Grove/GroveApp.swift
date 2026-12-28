@@ -59,6 +59,7 @@ struct RepositoryCommands: View {
             Button("Stash Changes…") { app.active?.sheet = .stash }
             Button("Stage All Changes") { app.active?.stageAll() }.keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Undo Last Commit…") { app.active?.undoLastCommit() }
+            Button("Interactive Rebase…") { app.active?.planRebaseFromSelection() }.keyboardShortcut("r", modifiers: [.command, .option])
             Button("New Pull Request…") { app.active?.sheet = .pullRequest() }
             Divider()
             Button("Show in Finder") { if let r = app.active { NSWorkspace.shared.open(r.git.root) } }

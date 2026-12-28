@@ -4,7 +4,7 @@ import AppKit
 /// Development aid: `Grove --ui-check steps.txt outdir /repo…` plays mouse and keyboard
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
-///     click X Y | dclick X Y | type TEXT | key return|escape | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | redraw COUNT |
+///     click X Y | dclick X Y | type TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | redraw COUNT |
 ///     drag X Y X Y | pick MENU ITEM | wait SECONDS | shot NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
@@ -52,7 +52,7 @@ enum UICheck {
                 (window.firstResponder as? NSTextView)?.insertText(argument, replacementRange: NSRange(location: NSNotFound, length: 0))
                 await pause(0.2)
             case "key":
-                let (text, code): (String, UInt16) = argument == "escape" ? ("\u{1b}", 53) : ("\r", 36)
+                let (text, code): (String, UInt16) = argument == "escape" ? ("\u{1b}", 53) : argument == "return" ? ("\r", 36) : (argument, 0)
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     if let event = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                     windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code) {

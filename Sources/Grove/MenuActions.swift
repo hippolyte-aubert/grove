@@ -58,6 +58,9 @@ extension RepoModel {
         if !ref.isHead, ref.kind != .tag {
             list += [MenuAction(title: "Merge \(ref.name) into \(current)") { self.merge(ref.name) },
                      MenuAction(title: "Rebase \(current) onto \(ref.name)") { self.rebase(onto: ref.name) }]
+            if let head = headBranch {
+                list.append(MenuAction(title: "Interactive Rebase \(current) onto \(ref.name)…", enabled: operation == nil) { self.planRebase(head, onto: ref) })
+            }
         }
         list += [.divider, MenuAction(title: "New Branch from Here…") { self.sheet = .createBranch(at: ref.sha) }]
         switch ref.kind {
@@ -100,6 +103,9 @@ extension RepoModel {
                 ? MenuAction(title: "Fast-Forward \(source.name) to \(target.name)") { self.fastForward(source, to: target) }
                 : MenuAction(title: "Rebase \(source.name) onto \(target.name)") { self.rebase(source, onto: target) })
         }
+        if source.kind == .local, !sourceIsBehind, operation == nil {
+            list.append(MenuAction(title: "Interactive Rebase \(source.name) onto \(target.name)…") { self.planRebase(source, onto: target) })
+        }
         if source.kind == .local, !sourceIsBehind, slug != nil, account.isSignedIn, let remote = defaultRemote {
             let remoteName = target.kind == .remote ? target.name : target.upstreamName
             if let remoteName, remoteName.hasPrefix(remote + "/"), remoteName != source.upstreamName {
@@ -132,6 +138,7 @@ extension RepoModel {
             MenuAction(title: "Revert") { self.revert(commit) },
             MenuAction(title: "Merge into \(current)") { self.merge(commit.sha) },
             MenuAction(title: "Rebase \(current) onto This") { self.rebase(onto: commit.sha) },
+            MenuAction(title: "Interactive Rebase from Here…", enabled: canRebase(from: commit)) { self.planRebase(from: commit) },
             MenuAction(title: "Reset \(current) to Here", children: [
                 MenuAction(title: "Soft: keep all changes staged") { self.reset(to: commit, mode: .soft) },
                 MenuAction(title: "Mixed: keep changes, unstage them") { self.reset(to: commit, mode: .mixed) },

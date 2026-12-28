@@ -426,9 +426,12 @@ public struct GitRepository: Sendable {
     }
     public func reset(to sha: String, mode: ResetMode) async throws { try await run("reset", "--\(mode.rawValue)", sha) }
 
-    public func continueOperation(_ op: OngoingOperation) async throws { try await run(op.rawValue, "--continue") }
-    public func abortOperation(_ op: OngoingOperation) async throws { try await run(op.rawValue, "--abort") }
-    public func skipOperation(_ op: OngoingOperation) async throws { try await run(op.rawValue, "--skip") }
+    @discardableResult
+    public func continueOperation(_ op: OngoingOperation) async throws -> Bool { try await resume(op, "--continue") }
+    @discardableResult
+    public func abortOperation(_ op: OngoingOperation) async throws -> Bool { try await resume(op, "--abort") }
+    @discardableResult
+    public func skipOperation(_ op: OngoingOperation) async throws -> Bool { try await resume(op, "--skip") }
 
     /// Takes one side of a conflicted file. A side that deleted the file deletes it here too.
     public func resolve(_ path: String, useOurs: Bool) async throws {

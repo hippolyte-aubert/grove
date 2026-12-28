@@ -32,6 +32,7 @@ enum RepoSheet: Identifiable {
     case createBranch(at: String?), renameBranch(Ref), createTag(at: String), stash, addRemote, editRemote(Remote), publish
     /// nil means the checked-out branch, and a suggested base.
     case pullRequest(head: Ref? = nil, base: String? = nil)
+    case rebase(RebasePlan)
     var id: String {
         switch self {
         case .createBranch(let at): "branch\(at ?? "")"
@@ -42,6 +43,7 @@ enum RepoSheet: Identifiable {
         case .editRemote(let r): "remote\(r.name)"
         case .publish: "publish"
         case .pullRequest: "pr"
+        case .rebase: "rebase"
         }
     }
 }
@@ -99,6 +101,8 @@ final class RepoModel: ObservableObject, Identifiable {
     private var refreshing = false, refreshAgain = false
     private var centerTask: Task<Void, Never>?, detailTask: Task<Void, Never>?, noticeTask: Task<Void, Never>?
     private var fetchLoop: Task<Void, Never>?
+    /// Where the branch was before the latest interactive rebase, and where that left it once it finished.
+    private var lastRebase: (branch: String?, before: String, after: String?)?
 
     init(git: GitRepository, account: AccountModel) {
         self.git = git
@@ -441,6 +445,17 @@ final class RepoModel: ObservableObject, Identifiable {
         if message.isEmpty { Task { message = (try? await git.lastCommitMessage()) ?? "" } }
     }
 
+    /// Undoes the latest interactive rebase if nothing has happened since, otherwise the last commit.
+    func undo() {
+        guard let last = lastRebase, last.after != nil, last.after == status.headSha, last.branch == status.branch else { return undoLastCommit() }
+        confirm("Undo the rebase?", "\(last.branch ?? "HEAD") goes back to the commits it had before.", button: "Undo Rebase") { [self] in
+            perform("Undoing the rebase", done: "Rebase undone") { [self] in
+                try await git.undoRebase(to: last.before)
+                lastRebase = nil
+            }
+        }
+    }
+
     func undoLastCommit() {
         guard let commit = commits.first(where: { $0.sha == status.headSha }) else { return }
         let pushed = headBranch.map { $0.upstream != nil && $0.ahead == 0 } ?? false
@@ -537,6 +552,46 @@ final class RepoModel: ObservableObject, Identifiable {
             try await git.rebase(source, onto: target)
         }
     }
+
+    /// Whether everything from `commit` to HEAD is a plain run of commits, which is what an interactive rebase can change.
+    func canRebase(from commit: Commit) -> Bool {
+        guard operation == nil, commit.stash == nil else { return false }
+        var next = status.headSha
+        for candidate in commits where candidate.sha == next {
+            if candidate.isMerge { return false }
+            if candidate.sha == commit.sha { return true }
+            next = candidate.parents.first
+        }
+        return false
+    }
+    /// Opens the rebase window. The rebase itself only starts from there.
+    func planRebase(from commit: Commit) {
+        perform("Reading commits", failure: "Can't rebase from here") { [self] in sheet = .rebase(try await git.rebasePlan(from: commit.sha)) }
+    }
+    func planRebase(_ branch: Ref, onto target: Ref) {
+        perform("Reading commits", failure: "Can't rebase interactively") { [self] in sheet = .rebase(try await git.rebasePlan(branch, onto: target)) }
+    }
+    func planRebaseFromSelection() {
+        guard operation == nil else { flash("Finish the \(operation!.rawValue) in progress first"); return }
+        guard case .commit(let sha) = selection, let commit = commits.first(where: { $0.sha == sha }), canRebase(from: commit) else {
+            confirmation = Confirmation(title: "Select the oldest commit to change",
+                                        message: "Click a commit in the graph that belongs to \(status.branch ?? "the current history") and comes after its latest merge. That commit and the ones after it can then be edited.", choices: [])
+            return
+        }
+        planRebase(from: commit)
+    }
+    func rebase(_ plan: RebasePlan) {
+        perform("Rebasing", done: "Rebased. Undo puts it back.", failure: "The rebase didn't work") { [self] in
+            lastRebase = (plan.branch?.name, plan.tip, nil)
+            finishedRebase(restored: try await git.rebase(plan))
+            lastRebase?.after = try await git.resolveCommit("HEAD")
+        }
+    }
+    private func finishedRebase(restored: Bool) {
+        guard !restored else { return }
+        confirmation = Confirmation(title: "Your uncommitted changes are in Stashes",
+                                    message: "The rebase finished, but those changes no longer fit on top of it. They're safe: restore them from Stashes and resolve the conflicts.", choices: [])
+    }
     func cherryPick(_ commit: Commit) { perform("Cherry-picking", done: "Cherry-picked \(commit.shortSha)") { [git] in try await git.cherryPick(commit) } }
     func revert(_ commit: Commit) { perform("Reverting", done: "Reverted \(commit.shortSha)") { [git] in try await git.revert(commit) } }
 
@@ -551,16 +606,25 @@ final class RepoModel: ObservableObject, Identifiable {
 
     func continueOperation() {
         guard let operation else { return }
-        perform("Continuing \(operation.rawValue)", done: "Done") { [git] in try await git.continueOperation(operation) }
+        perform("Continuing \(operation.rawValue)", done: "Done") { [self] in
+            finishedRebase(restored: try await git.continueOperation(operation))
+            if operation == .rebase { lastRebase?.after = try await git.resolveCommit("HEAD") }
+        }
     }
     func skipOperation() {
         guard let operation else { return }
-        perform("Skipping") { [git] in try await git.skipOperation(operation) }
+        perform("Skipping") { [self] in
+            finishedRebase(restored: try await git.skipOperation(operation))
+            if operation == .rebase { lastRebase?.after = try await git.resolveCommit("HEAD") }
+        }
     }
     func abortOperation() {
         guard let operation else { return }
         confirm("Abort the \(operation.rawValue)?", "The branch goes back to how it was, and any conflict fixes are lost.", button: "Abort") { [self] in
-            perform("Aborting", done: "Aborted") { [git] in try await git.abortOperation(operation) }
+            perform("Aborting", done: "Aborted") { [self] in
+                finishedRebase(restored: try await git.abortOperation(operation))
+                if operation == .rebase { lastRebase = nil }
+            }
         }
     }
 
