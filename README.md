@@ -2,6 +2,11 @@
 
 A native Mac Git client with a GitKraken-style commit graph and GitHub sign-in. It runs the `git` already on your Mac, so your hooks, config, SSH keys and LFS keep working.
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/graph-light.png">
+  <img src="docs/screenshots/graph.png" alt="Grove showing the commit graph of a sample repository, with its branches, worktrees and stashes on the left and uncommitted changes on the right">
+</picture>
+
 ## Install
 
 Download the zip from the [latest release](https://github.com/hippolyte-aubert/grove/releases/latest), unzip it and move Grove to Applications. It runs on Apple silicon and Intel Macs with macOS 14 or later, and needs `git`, which comes with Apple's Command Line Tools (`xcode-select --install`).
@@ -28,6 +33,43 @@ You need Apple's Command Line Tools. Full Xcode isn't required, and there are no
 - **Conflicts:** pick a side for each conflict, then continue, skip or abort.
 - **Stashes, file history, blame, commit search, inline and split diffs.**
 - **GitHub:** browse and clone your repositories, see open pull requests, create new ones.
+
+## Screenshots
+
+Taken on a made-up repository. Click one to see it full size.
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/changes.png"><img src="docs/screenshots/changes.png" alt="A diff with two lines selected and a Stage 2 Lines button"></a><br>
+      <b>Changes:</b> stage a file, a hunk or just the lines you select.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/conflict.png"><img src="docs/screenshots/conflict.png" alt="A merge conflict with buttons to use the current side, the incoming side or both"></a><br>
+      <b>Conflicts:</b> pick a side for each one.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/interactive-rebase.png"><img src="docs/screenshots/interactive-rebase.png" alt="Five commits being turned into three, with fixups and a reworded message"></a><br>
+      <b>Interactive rebase:</b> five commits become three.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/undo-history.png"><img src="docs/screenshots/undo-history.png" alt="A list of recent actions with Undo and Redo buttons"></a><br>
+      <b>Undo history:</b> a hard reset undone, and its changes brought back.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/worktrees.png"><img src="docs/screenshots/worktrees.png" alt="A worktree selected in the graph and compared with main"></a><br>
+      <b>Worktrees:</b> compare another folder's work with <code>main</code>.
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/screenshots/blame.png"><img src="docs/screenshots/blame.png" alt="A file with the author and age of each line"></a><br>
+      <b>Blame:</b> who last changed each line, and when.
+    </td>
+  </tr>
+</table>
 
 ## What the undo history covers
 
