@@ -74,3 +74,7 @@ It works on the folder it starts in, and agents can name other repositories. To 
 - `scripts/ui-check.sh`: plays clicks and keys through the real window and saves snapshots. Steps are described in `UICheck.swift`.
 
 The build is signed for this Mac only. Sharing it with others needs an Apple Developer ID and notarization.
+
+## License
+
+[MIT](LICENSE)
