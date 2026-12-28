@@ -4,12 +4,32 @@ import GroveCore
 enum Selection: Hashable {
     case workingCopy
     case commit(String)
+    /// Another folder of this repository, by path.
+    case worktree(String)
+}
+
+/// A graph row for a folder with uncommitted changes. `worktree` is nil for the open folder.
+struct WorkingCopy: Equatable {
+    var worktree: Worktree?
+    var head: String?
 }
 
 struct DiffTarget: Equatable {
-    enum Source: Equatable { case staged, unstaged, commit(String) }
+    enum Source: Equatable {
+        case staged, unstaged, commit(String)
+        /// Uncommitted changes in another folder, by path.
+        case worktree(String, staged: Bool)
+        /// Everything another folder has that the commit `since` doesn't.
+        case comparison(String, since: String)
+    }
     var file: FileChange
     var source: Source
+
+    init(file: FileChange, source: Source) {
+        // Line counts change with every edit, and this has to stay the same target.
+        self.file = FileChange(path: file.path, oldPath: file.oldPath, kind: file.kind)
+        self.source = source
+    }
 }
 
 enum CenterMode: Equatable {
@@ -33,6 +53,8 @@ enum RepoSheet: Identifiable {
     /// nil means the checked-out branch, and a suggested base.
     case pullRequest(head: Ref? = nil, base: String? = nil)
     case rebase(RebasePlan)
+    /// A worktree for `branch`, or for a new branch starting at `sha` or the current commit.
+    case createWorktree(branch: Ref? = nil, at: String? = nil)
     var id: String {
         switch self {
         case .createBranch(let at): "branch\(at ?? "")"
@@ -44,6 +66,7 @@ enum RepoSheet: Identifiable {
         case .publish: "publish"
         case .pullRequest: "pr"
         case .rebase: "rebase"
+        case .createWorktree: "worktree"
         }
     }
 }
@@ -64,6 +87,13 @@ final class RepoModel: ObservableObject, Identifiable {
     @Published private(set) var stashes: [Stash] = []
     @Published private(set) var remotes: [Remote] = []
     @Published private(set) var operation: OngoingOperation?
+    /// Every folder of this repository, including the open one.
+    @Published private(set) var worktrees: [Worktree] = []
+    private(set) var otherWorktrees: [Worktree] = []
+    /// Uncommitted changes in the other folders, by path.
+    @Published private(set) var worktreeStatus: [String: WorkingStatus] = [:]
+    /// The rows above the commits.
+    private(set) var workingCopies: [WorkingCopy] = []
     @Published private(set) var pullRequests: [PullRequest] = []
     @Published private(set) var loaded = false
     /// Bumped whenever the graph needs redrawing.
@@ -82,6 +112,11 @@ final class RepoModel: ObservableObject, Identifiable {
     @Published var search = "" { didSet { if search != oldValue { updateMatches() } } }
     @Published private(set) var matches: [String]?
     @Published var revealed: String?
+    /// Whether the selected worktree shows its whole difference from `compareBase` or only uncommitted changes.
+    @Published var comparing = false
+    /// Full name of the branch to compare with. nil is whatever this folder has checked out.
+    @Published var compareBase: String? { didSet { if compareBase != oldValue { comparison = nil; loadComparison() } } }
+    @Published private(set) var comparison: WorktreeComparison?
 
     // Commit form
     @Published var message = ""
@@ -97,7 +132,10 @@ final class RepoModel: ObservableObject, Identifiable {
     private var limit = 3000
     private var logKey = ""
     private var gitDirectory: URL?
-    private var watcher: FileWatcher?
+    private var watcher: FileWatcher?, worktreeWatcher: FileWatcher?
+    private var watchedWorktrees: [String] = []
+    private var worktreeTask: Task<Void, Never>?, worktreesStale = false
+    private var comparisonTask: Task<Void, Never>?
     private var refreshing = false, refreshAgain = false
     private var centerTask: Task<Void, Never>?, detailTask: Task<Void, Never>?, noticeTask: Task<Void, Never>?
     private var fetchLoop: Task<Void, Never>?
@@ -113,7 +151,6 @@ final class RepoModel: ObservableObject, Identifiable {
 
     var headBranch: Ref? { refs.first { $0.isHead } }
     var localBranches: [Ref] { refs.filter { $0.kind == .local } }
-    var hasWorkingCopyRow: Bool { rows.count > commits.count }
     var slug: GitHubSlug? {
         let ordered = remotes.filter { $0.name == "origin" } + remotes.filter { $0.name != "origin" }
         return ordered.lazy.compactMap { GitHubSlug(remoteURL: $0.url) }.first
@@ -125,11 +162,12 @@ final class RepoModel: ObservableObject, Identifiable {
 
     func start() async {
         await refresh()
-        selection = status.isClean ? commits.first.map { .commit($0.sha) } : .workingCopy
+        // The newest commit may be on a branch that's checked out in another folder.
+        selection = status.isClean ? (status.headSha ?? commits.first?.sha).map { .commit($0) } : .workingCopy
         gitDirectory = try? await git.gitDirectory()
         var paths = [git.root.path]
-        // A linked worktree keeps its git data outside the folder being watched.
-        if let dir = gitDirectory, !dir.path.hasPrefix(git.root.path) { paths.append(dir.path) }
+        // A linked worktree shares its branches with the main folder, so watch the git data there.
+        if let dir = try? await git.commonDirectory(), !dir.path.hasPrefix(git.root.path + "/") { paths.append(dir.path) }
         watcher = FileWatcher(paths: paths) { [weak self] in
             Task { @MainActor in await self?.refresh() }
         }
@@ -167,21 +205,27 @@ final class RepoModel: ObservableObject, Identifiable {
             async let newStatus = git.status()
             async let newStashes = git.stashes()
             async let newRemotes = git.remotes()
+            async let newWorktrees = git.worktrees()
             let (refs, status, stashes, remotes) = try await (newRefs, newStatus, newStashes, newRemotes)
+            let worktrees = (try? await newWorktrees) ?? []
             if gitDirectory == nil { gitDirectory = try await git.gitDirectory() }
+            let others = worktrees.filter { !$0.isAt(git.root) }
+            // Their branches are in the history already; commits checked out without one may not be.
+            let heads = others.filter { $0.branch == nil }.compactMap(\.head)
 
             // Saving a file changes the status but not history, so skip re-reading the log.
-            let key = refs.map { "\($0.fullName)\($0.sha)" }.joined() + (status.headSha ?? "") + stashes.map(\.sha).joined() + "\(limit)"
+            let key = refs.map { "\($0.fullName)\($0.sha)" }.joined() + (status.headSha ?? "") + stashes.map(\.sha).joined() + heads.joined() + "\(limit)"
             let historyChanged = key != logKey
-            let newCommits = historyChanged ? try await git.log(limit: limit, stashes: stashes) : commits
-            let showWorkingCopy = !status.isClean
-            if historyChanged || showWorkingCopy != hasWorkingCopyRow {
-                let head = status.headSha
-                rows = await Task.detached {
-                    GraphLayout.rows(for: newCommits, workingCopyParent: head, includeWorkingCopy: showWorkingCopy)
-                }.value
+            let newCommits = historyChanged ? try await git.log(limit: limit, stashes: stashes, heads: heads) : commits
+            let copies = (status.isClean ? [] : [WorkingCopy(head: status.headSha)])
+                + others.filter { worktreeStatus[$0.path]?.isClean == false }.map { WorkingCopy(worktree: $0, head: $0.head) }
+            if historyChanged || copies != workingCopies {
+                let heads = copies.map(\.head)
+                rows = await Task.detached { GraphLayout.rows(for: newCommits, workingCopies: heads) }.value
+                workingCopies = copies
+                graphVersion += 1
             }
-            if historyChanged || refs != self.refs || status != self.status { graphVersion += 1 }
+            if refs != self.refs || status != self.status || worktrees != self.worktrees { graphVersion += 1 }
             logKey = key
             commits = newCommits
             self.refs = refs
@@ -189,11 +233,15 @@ final class RepoModel: ObservableObject, Identifiable {
             self.status = status
             self.stashes = stashes
             self.remotes = remotes
+            self.worktrees = worktrees
+            otherWorktrees = others
             operation = gitDirectory.flatMap(GitRepository.ongoingOperation)
             loaded = true
             if historyChanged { updateMatches() }
             fixSelection()
             refreshCenter()
+            watchWorktrees()
+            updateWorktreeStatus()
         } catch {
             loaded = true
             show(error: error, title: "Couldn't read this repository")
@@ -212,6 +260,8 @@ final class RepoModel: ObservableObject, Identifiable {
             selection = (status.headSha ?? commits.first?.sha).map { .commit($0) }
         case .commit(let sha) where !commits.contains { $0.sha == sha } && detail?.sha != sha:
             selection = commits.first.map { .commit($0.sha) }
+        case .worktree(let path) where !otherWorktrees.contains { $0.path == path }:
+            selection = (status.headSha ?? commits.first?.sha).map { .commit($0) }
         case nil: selection = status.isClean ? commits.first.map { .commit($0.sha) } : .workingCopy
         default: break
         }
@@ -221,6 +271,8 @@ final class RepoModel: ObservableObject, Identifiable {
         detailTask?.cancel()
         if case .diff = center { center = .graph }
         if case .conflict = center { center = .graph }
+        comparison = nil
+        loadComparison()
         guard case .commit(let sha) = selection else { detail = nil; return }
         detailTask = Task {
             do {
@@ -239,6 +291,76 @@ final class RepoModel: ObservableObject, Identifiable {
         }
         selection = .commit(sha)
         revealed = sha
+    }
+
+    // MARK: Other worktrees
+
+    /// Files edited in the other folders don't show up in this folder's watcher.
+    private func watchWorktrees() {
+        let paths = otherWorktrees.filter { !$0.isMissing }.map(\.path).filter { !$0.hasPrefix(git.root.path + "/") }
+        guard paths != watchedWorktrees else { return }
+        watchedWorktrees = paths
+        worktreeWatcher = paths.isEmpty ? nil : FileWatcher(paths: paths) { [weak self] in
+            Task { @MainActor in self?.updateWorktreeStatus() }
+        }
+    }
+
+    /// Reads the other folders' changes now, or soon if that has just happened. Builds and agents
+    /// can touch files constantly, so this rests for several times as long as the last read took.
+    /// Tabs in the background wait until they're shown.
+    func updateWorktreeStatus() {
+        worktreesStale = true
+        guard worktreeTask == nil, AppModel.shared.activeID == id else { return }
+        worktreeTask = Task { [weak self] in
+            while let self, self.worktreesStale, AppModel.shared.activeID == self.id {
+                self.worktreesStale = false
+                let start = Date()
+                await self.readWorktreeStatus()
+                try? await Task.sleep(for: .seconds(max(1, Date().timeIntervalSince(start) * 5)))
+            }
+            self?.worktreeTask = nil
+        }
+    }
+
+    private func readWorktreeStatus() async {
+        let paths = otherWorktrees.filter { !$0.isMissing }.map(\.path)
+        let found = await withTaskGroup(of: (String, WorkingStatus?).self, returning: [String: WorkingStatus].self) { group in
+            var waiting = paths.makeIterator(), result: [String: WorkingStatus] = [:]
+            func next() {
+                guard let path = waiting.next() else { return }
+                group.addTask { (path, try? await GitRepository(root: URL(fileURLWithPath: path)).status()) }
+            }
+            for _ in 0..<4 { next() }  // at most four at a time
+            for await (path, status) in group { result[path] = status; next() }
+            return result
+        }
+        func dirty(_ all: [String: WorkingStatus]) -> Set<String> { Set(all.filter { !$0.value.isClean }.keys) }
+        let rowsChanged = dirty(found) != dirty(worktreeStatus)
+        if found != worktreeStatus {
+            worktreeStatus = found
+            graphVersion += 1
+        }
+        if rowsChanged { await refresh() }
+        if case .diff(let target) = center, case .worktree = target.source { refreshCenter() }
+        loadComparison()
+    }
+
+    private func loadComparison() {
+        comparisonTask?.cancel()
+        guard case .worktree(let path) = selection, let tree = otherWorktrees.first(where: { $0.path == path }), !tree.isMissing, tree.head != nil,
+              let sha = refs.first(where: { $0.id == compareBase })?.sha ?? status.headSha else { return }
+        comparisonTask = Task {
+            do {
+                let new = try await GitRepository(root: tree.url).comparison(with: sha)
+                guard !Task.isCancelled else { return }
+                if new != comparison { comparison = new }
+                // Keep an open file of this comparison in step with the folder.
+                guard case .diff(let target) = center, case .comparison(path, _) = target.source else { return }
+                guard let file = new.files.first(where: { $0.path == target.file.path }) else { center = .graph; return }
+                let current = DiffTarget(file: file, source: .comparison(path, since: new.base))
+                if current == target { reloadCenter() } else { center = .diff(current) }
+            } catch { if !Task.isCancelled { show(error: error, title: "Couldn't compare “\(tree.name)”") } }
+        }
     }
 
     // MARK: Centre pane
@@ -263,6 +385,10 @@ final class RepoModel: ObservableObject, Identifiable {
                     case .commit(let sha): new = try await git.diff(commit: sha, file: target.file)
                     case .staged: new = try await git.diff(workingFile: target.file, staged: true)
                     case .unstaged: new = try await git.diff(workingFile: target.file, staged: false)
+                    case .worktree(let path, let staged):
+                        new = try await GitRepository(root: URL(fileURLWithPath: path)).diff(workingFile: target.file, staged: staged)
+                    case .comparison(let path, let base):
+                        new = try await GitRepository(root: URL(fileURLWithPath: path)).diff(target.file, since: base)
                     }
                     guard !Task.isCancelled, center == mode else { return }
                     if new != diff { selectedLines = []; diff = new }
@@ -290,8 +416,16 @@ final class RepoModel: ObservableObject, Identifiable {
     /// Keeps an open working-tree diff in step with the files on disk.
     private func refreshCenter() {
         switch center {
-        case .diff(var target) where target.source == .staged || target.source == .unstaged:
-            let list = target.source == .staged ? status.staged : status.unstaged
+        case .diff(var target):
+            let list: [FileChange]
+            switch target.source {
+            case .staged: list = status.staged
+            case .unstaged: list = status.unstaged
+            case .worktree(let path, let staged):
+                let other = worktreeStatus[path] ?? WorkingStatus()
+                list = staged ? other.staged : other.unstaged + other.conflicted
+            case .commit, .comparison: return
+            }
             guard let current = list.first(where: { $0.path == target.file.path }) else { center = .graph; return }
             if current != target.file {
                 target.file = current
@@ -475,6 +609,8 @@ final class RepoModel: ObservableObject, Identifiable {
     // MARK: Branches
 
     func checkout(_ ref: Ref) {
+        // Git allows a branch in one folder at a time, so go to that folder.
+        if let tree = worktree(using: ref) { return open(tree) }
         perform("Checking out \(ref.name)", done: "On \(ref.name)", failure: "Couldn't check out \(ref.name)", onError: { [self] error in
             guard error.localizedDescription.contains("would be overwritten by checkout") else { return false }
             confirmation = Confirmation(

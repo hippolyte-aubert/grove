@@ -22,6 +22,7 @@ You need Apple's Command Line Tools. Full Xcode isn't required, and there are no
 - **Changes:** stage, unstage or discard files, hunks or single lines. Commit, amend, undo, commit and push.
 - **Branches:** create, rename, delete, check out, merge, rebase, cherry-pick, revert, reset, tag.
 - **Interactive rebase:** right-click a commit and choose **Interactive Rebase from Here** to reorder, reword, squash, fix up or drop it and the commits after it. To move a branch at the same time, drag it onto another one. Undo restores the branch afterwards. Ranges that include a merge commit aren't supported.
+- **Worktrees:** see every folder of a repository in the sidebar and graph, with its uncommitted changes, updated as people or agents work in them. Create one for a new or existing branch, open it in a tab, or compare all its work with another branch. Removing one moves its folder to the Trash, says what goes with it, and keeps the branch. Locked worktrees have to be unlocked first.
 - **Remotes:** clone, fetch, pull, push, force push (with lease), publish to GitHub, prune.
 - **Conflicts:** pick a side for each conflict, then continue, skip or abort.
 - **Stashes, file history, blame, commit search, inline and split diffs.**
@@ -68,6 +69,7 @@ It works on the folder it starts in, and agents can name other repositories. To 
 | ⌘↩ | Commit |
 | ⇧⌘F / ⇧⌘L / ⇧⌘P | Fetch / pull / push |
 | ⌘B | New branch |
+| ⇧⌘B | New worktree |
 | ⌥⌘R | Interactive rebase from the selected commit |
 | ⇧⌘A | Stage everything |
 | ⌘F | Search commits (Return for the next match) |

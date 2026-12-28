@@ -13,7 +13,8 @@ struct RepoView: View {
             HSplitView {
                 SidebarView(model: model, account: account).frame(minWidth: 170, idealWidth: 230, maxWidth: 420)
                 center.frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity).layoutPriority(1)
-                detail.frame(minWidth: 280, idealWidth: 340, maxWidth: 560, maxHeight: .infinity)
+                // One stable child: swapping the pane itself would make the split view resize the others.
+                ZStack { detail }.frame(minWidth: 280, idealWidth: 340, maxWidth: 560, maxHeight: .infinity)
             }
             statusBar
         }
@@ -36,7 +37,7 @@ struct RepoView: View {
                 Text(model.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 Menu {
                     ForEach(model.localBranches) { ref in
-                        Button { model.checkout(ref) } label: { if ref.isHead { Label(ref.name, systemImage: "checkmark") } else { Text(ref.name) } }.disabled(ref.isHead)
+                        Button { model.checkout(ref) } label: { if ref.isHead { Label(ref.name, systemImage: "checkmark") } else { Text(ref.name + (model.worktree(using: ref) == nil ? "" : " (open its worktree)")) } }.disabled(ref.isHead)
                     }
                     Divider()
                     Button("New Branch…") { model.sheet = .createBranch(at: nil) }
@@ -139,7 +140,12 @@ struct RepoView: View {
     }
 
     @ViewBuilder private var detail: some View {
-        if case .commit = model.selection { CommitDetailView(model: model) } else { WorkingCopyView(model: model) }
+        switch model.selection {
+        case .commit: CommitDetailView(model: model)
+        case .worktree(let path):
+            if let tree = model.otherWorktrees.first(where: { $0.path == path }) { WorktreeDetailView(model: model, tree: tree) }
+        default: WorkingCopyView(model: model)
+        }
     }
 
     private var statusBar: some View {

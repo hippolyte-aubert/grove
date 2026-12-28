@@ -4,7 +4,7 @@ import AppKit
 /// Development aid: `Grove --ui-check steps.txt outdir /repo…` plays mouse and keyboard
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
-///     click X Y | dclick X Y | type TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | redraw COUNT |
+///     click X Y | dclick X Y | type TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE | redraw COUNT |
 ///     drag X Y X Y | pick MENU ITEM | wait SECONDS | shot NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
@@ -88,6 +88,13 @@ enum UICheck {
                 if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } else { print("no drop item \(argument)") }
                 await pause(1.2)
             case "history": AppModel.shared.active?.center = .history(argument); await pause(0.8)
+            case "action":  // from the menu of the selected worktree
+                if let model = AppModel.shared.active, case .worktree(let path) = model.selection, let tree = model.otherWorktrees.first(where: { $0.path == path }),
+                   let item = model.actions(for: tree).first(where: { $0.title == argument }) {
+                    print("action \(argument)", item.enabled ? "enabled" : "DISABLED")
+                    if item.enabled { item.action() }
+                } else { print("no action \(argument)") }
+                await pause(1)
             case "blame": AppModel.shared.active?.center = .blame(argument, at: nil); await pause(0.8)
             case "redraw":  // stress drawing: every visible view, many times, in both appearances
                 for i in 0..<(Int(argument) ?? 100) {

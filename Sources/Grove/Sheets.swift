@@ -135,6 +135,7 @@ struct RepoSheetView: View {
                 }.padding(20).frame(width: 440)
             }
         case .rebase(let plan): RebaseView(model: model, plan: plan)
+        case .createWorktree(let branch, let sha): NewWorktreeView(model: model, branch: branch, sha: sha)
         case .pullRequest:
             SheetFrame(title: "New Pull Request", button: "Create Pull Request",
                        enabled: account.isSignedIn && !trimmed.isEmpty && !baseBranches.isEmpty && pullRequestHead != nil) {

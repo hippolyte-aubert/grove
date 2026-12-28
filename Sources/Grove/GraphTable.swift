@@ -73,7 +73,7 @@ struct GraphTable: NSViewRepresentable {
 
         init(_ model: RepoModel) { self.model = model }
 
-        private var offset: Int { model.hasWorkingCopyRow ? 1 : 0 }
+        private var offset: Int { model.workingCopies.count }
         private func commit(_ row: Int) -> Commit? {
             let i = row - offset
             return model.commits.indices.contains(i) ? model.commits[i] : nil
@@ -89,7 +89,8 @@ struct GraphTable: NSViewRepresentable {
             }
             var target: Int?
             switch model.selection {
-            case .workingCopy where offset == 1: target = 0
+            case .workingCopy: target = model.workingCopies.firstIndex { $0.worktree == nil }
+            case .worktree(let path): target = model.workingCopies.firstIndex { $0.worktree?.path == path }
             case .commit(let sha): target = model.commits.firstIndex { $0.sha == sha }.map { $0 + offset }
             default: break
             }
@@ -122,7 +123,9 @@ struct GraphTable: NSViewRepresentable {
         }
 
         @objc func doubleClicked() {
-            guard let table, let commit = commit(table.clickedRow) else { return }
+            guard let table else { return }
+            if model.workingCopies.indices.contains(table.clickedRow), let tree = model.workingCopies[table.clickedRow].worktree { return model.open(tree) }
+            guard let commit = commit(table.clickedRow) else { return }
             let refs = model.refsBySha[commit.sha] ?? []
             if let ref = refs.first(where: { $0.kind == .local && !$0.isHead }) ?? refs.first(where: { $0.kind == .remote }), !refs.contains(where: \.isHead) {
                 model.checkout(ref)
@@ -131,7 +134,8 @@ struct GraphTable: NSViewRepresentable {
 
         func menu(for row: Int) -> NSMenu? {
             if let commit = commit(row) { return ActionMenuItem.menu(model.actions(for: commit)) }
-            guard row == 0, offset == 1 else { return nil }
+            guard model.workingCopies.indices.contains(row) else { return nil }
+            if let tree = model.workingCopies[row].worktree { return ActionMenuItem.menu(model.actions(for: tree)) }
             return ActionMenuItem.menu([
                 MenuAction(title: "Stage All Changes") { [model] in model.stageAll() },
                 MenuAction(title: "Stash Changes…") { [model] in model.sheet = .stash },
@@ -170,7 +174,10 @@ struct GraphTable: NSViewRepresentable {
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !updatingSelection, let table, table.selectedRow >= 0 else { return }
-            if let commit = commit(table.selectedRow) { model.selection = .commit(commit.sha) } else { model.selection = .workingCopy }
+            if let commit = commit(table.selectedRow) { model.selection = .commit(commit.sha) }
+            else if model.workingCopies.indices.contains(table.selectedRow) {
+                model.selection = model.workingCopies[table.selectedRow].worktree.map { .worktree($0.path) } ?? .workingCopy
+            }
         }
 
         /// Clicking the empty area below the last commit keeps the current selection.
@@ -186,10 +193,13 @@ struct GraphTable: NSViewRepresentable {
             cell.identifier = column.identifier
             let commit = commit(row)
             let refs = commit.flatMap { model.refsBySha[$0.sha] } ?? []
+            let worktree = model.workingCopies.indices.contains(row) ? model.workingCopies[row].worktree : nil
             cell.content = GraphCell.Content(
                 column: column.identifier.rawValue, commit: commit, row: model.rows[row],
-                pills: column.identifier.rawValue == "message" ? [] : GraphCell.pills(refs, detachedHead: model.status.branch == nil && commit != nil && commit?.sha == model.status.headSha),
-                changedFiles: model.status.changedFileCount,
+                pills: column.identifier.rawValue == "message" ? [] : GraphCell.pills(refs, detachedHead: model.status.branch == nil && commit != nil && commit?.sha == model.status.headSha,
+                                                                                                    worktrees: commit == nil ? [] : model.otherWorktrees, on: commit?.sha),
+                worktree: worktree?.name,
+                changedFiles: (worktree.map { model.worktreeStatus[$0.path] ?? WorkingStatus() } ?? model.status).changedFileCount,
                 dimmed: matches.map { set in commit.map { !set.contains($0.sha) } ?? true } ?? false)
             return cell
         }
@@ -316,6 +326,8 @@ final class GraphCell: NSView {
         var commit: Commit?
         var row: GraphRow
         var pills: [Pill]
+        /// The folder an uncommitted-changes row belongs to, when it isn't the open one.
+        var worktree: String?
         var changedFiles: Int
         var dimmed: Bool
     }
@@ -327,7 +339,7 @@ final class GraphCell: NSView {
             toolTip = switch content.column {
             case "refs": content.pills.isEmpty ? nil : content.pills.map(\.title).joined(separator: "\n")
                 + (content.pills.contains { $0.ref != nil && $0.ref?.kind != .tag } ? "\n\nDrag onto another branch to merge or rebase" : "")
-            case "message": content.commit?.subject
+            case "message": content.commit?.subject ?? uncommitted(content)
             case "author": content.commit.map { "\($0.author) <\($0.email)>" }
             case "date": content.commit?.date.full
             default: nil
@@ -341,7 +353,8 @@ final class GraphCell: NSView {
     override var clipsToBounds: Bool { get { true } set {} }
 
     /// Merges `main` and `origin/main` into one label when they sit on the same commit.
-    static func pills(_ refs: [Ref], detachedHead: Bool) -> [Pill] {
+    /// Branches checked out in another worktree get a folder, and so do worktrees without a branch.
+    static func pills(_ refs: [Ref], detachedHead: Bool, worktrees: [Worktree] = [], on sha: String? = nil) -> [Pill] {
         var pills: [Pill] = detachedHead ? [Pill(title: "HEAD", symbols: ["scope"], isHead: true)] : []
         let locals = refs.filter { $0.kind == .local }.sorted { $0.isHead && !$1.isHead }
         var remotes = refs.filter { $0.kind == .remote }
@@ -351,15 +364,21 @@ final class GraphCell: NSView {
                 symbols.append("cloud")
                 remotes.remove(at: match)
             }
+            if worktrees.contains(where: { $0.branch == local.name }) { symbols.append("folder") }
             pills.append(Pill(title: local.name, symbols: symbols, isHead: local.isHead, ref: local))
         }
+        pills += worktrees.filter { $0.branch == nil && $0.head == sha }.map { Pill(title: $0.name, symbols: ["folder"]) }
         pills += remotes.map { Pill(title: $0.name, symbols: ["cloud"], ref: $0) }
         pills += refs.filter { $0.kind == .tag }.map { Pill(title: $0.name, symbols: ["tag"], ref: $0) }
         return pills
     }
 
+    private func uncommitted(_ c: Content) -> String {
+        (c.changedFiles == 1 ? "1 uncommitted change" : "\(c.changedFiles) uncommitted changes") + (c.worktree.map { " in \($0)" } ?? "")
+    }
+
     private func accessibilityText(_ c: Content) -> String {
-        guard let commit = c.commit else { return c.column == "message" ? "Uncommitted changes, \(c.changedFiles) files" : "" }
+        guard let commit = c.commit else { return c.column == "message" ? uncommitted(c) : "" }
         return switch c.column {
         case "refs": c.pills.map(\.title).joined(separator: ", ")
         case "message": commit.subject
@@ -394,8 +413,7 @@ final class GraphCell: NSView {
 
     private func drawMessage(_ c: Content) {
         guard let commit = c.commit else {
-            text(c.changedFiles == 1 ? "1 uncommitted change" : "\(c.changedFiles) uncommitted changes",
-                 color: Theme.nsText, font: CellStyle.bodyBold)
+            text(uncommitted(c), color: Theme.nsText, font: CellStyle.bodyBold)
             return
         }
         // Merges and stashes are secondary, so real work stands out while scanning.

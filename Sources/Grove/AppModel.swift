@@ -8,7 +8,7 @@ final class AppModel: ObservableObject {
 
     @Published var tabs: [RepoModel] = []
     /// nil shows the start page.
-    @Published var activeID: String? { didSet { save() } }
+    @Published var activeID: String? { didSet { save(); active?.updateWorktreeStatus() } }
     @Published private(set) var recents: [String]
     @Published var error: String?
     @Published var showClone = false

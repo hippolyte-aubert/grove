@@ -112,12 +112,13 @@ public struct GitRepository: Sendable {
 
     // MARK: Reading
 
-    public func log(limit: Int, stashes: [Stash] = []) async throws -> [Commit] {
+    /// `heads` are extra commits to include, for worktrees that have no branch checked out.
+    public func log(limit: Int, stashes: [Stash] = [], heads: [String] = []) async throws -> [Commit] {
         let hasHead = try await read(["rev-parse", "--verify", "--quiet", "HEAD"], accept: [0, 1]).status == 0
         var args = ["log", "--date-order", "--format=\(Parsers.logFormat)", "-n", "\(limit)",
                     "--branches", "--remotes", "--tags"]
         if hasHead { args.append("HEAD") }
-        args += stashes.map(\.sha)
+        args += stashes.map(\.sha) + heads
         args.append("--")
         var commits = Parsers.log(try await read(args).stdout)
         guard !stashes.isEmpty else { return commits }
@@ -140,7 +141,10 @@ public struct GitRepository: Sendable {
     }
 
     public func status() async throws -> WorkingStatus {
-        Parsers.status(try await read(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).stdout)
+        var status = Parsers.status(try await read(["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]).stdout)
+        // A worktree kept inside this folder isn't part of it.
+        status.unstaged.removeAll { $0.kind == .untracked && isWorktreeFolder($0.path) }
+        return status
     }
 
     public func stashes() async throws -> [Stash] {
@@ -198,7 +202,7 @@ public struct GitRepository: Sendable {
             parents: f[1].split(separator: " ").map(String.init), files: files)
     }
 
-    private static let diffOptions = ["--no-color", "--no-ext-diff", "--no-textconv",
+    static let diffOptions = ["--no-color", "--no-ext-diff", "--no-textconv",
                                       "--src-prefix=a/", "--dst-prefix=b/", "-U3"]
 
     public func diff(commit sha: String, file: FileChange) async throws -> FileDiff {
@@ -277,7 +281,16 @@ public struct GitRepository: Sendable {
         guard !paths.isEmpty else { return }
         try await run("add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul", stdin: Self.nulList(paths))
     }
-    public func stageAll() async throws { try await run("add", "-A") }
+    public func stageAll() async throws {
+        let here = Worktree(path: root.path)
+        guard try await worktrees().contains(where: { here.contains($0.url) }) else {
+            try await run("add", "-A")
+            return
+        }
+        // `add -A` would add a worktree inside this folder as if it were a submodule.
+        let status = try await status()
+        try await stage((status.unstaged + status.conflicted).flatMap { [$0.oldPath, $0.path].compactMap { $0 } })
+    }
 
     public func unstage(_ files: [FileChange]) async throws {
         guard !files.isEmpty else { return }
@@ -302,7 +315,7 @@ public struct GitRepository: Sendable {
             try await run("restore", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul", stdin: Self.nulList(tracked))
         }
         for file in files where file.kind == .untracked {
-            try FileManager.default.trashItem(at: root.appendingPathComponent(file.path), resultingItemURL: nil)
+            try Self.moveToTrash(root.appendingPathComponent(file.path))
         }
     }
 
@@ -360,7 +373,7 @@ public struct GitRepository: Sendable {
         case .tag: try await run("switch", "--detach", ref.fullName)
         case .remote:
             // Reuse the local branch when there is one, otherwise create it with tracking.
-            let local = ref.name.split(separator: "/", maxSplits: 1).last.map(String.init) ?? ref.name
+            let local = ref.localName
             let exists = try await read(["show-ref", "--verify", "--quiet", "refs/heads/\(local)"], accept: [0, 1]).status == 0
             if exists { try await run("switch", local) }
             else { try await run("switch", "--track", "-c", local, ref.fullName) }

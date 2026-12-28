@@ -23,6 +23,7 @@ struct SidebarView: View {
                     section("Local", "laptopcomputer", count: locals.count) { model.sheet = .createBranch(at: nil) } content: {
                         ForEach(locals) { refRow($0, title: $0.name) }
                     }
+                    worktrees
                     remotes
                     if account.isSignedIn, model.slug != nil { pullRequests }
                     let tags = model.refs.filter { $0.kind == .tag && shown($0.name) }
@@ -77,6 +78,26 @@ struct SidebarView: View {
             .help(ref.kind == .local ? (ref.upstreamName.map { ref.upstreamGone ? "\($0) was deleted on the remote" : "Tracks \($0)" } ?? "Not on a remote") : ref.name)
     }
 
+    private var worktrees: some View {
+        let list = model.worktrees.filter { shown($0.name) || shown($0.branch ?? "") }
+        return section("Worktrees", "folder", count: list.count) { model.sheet = .createWorktree() } content: {
+            ForEach(list) { tree in
+                if model.otherWorktrees.contains(tree) {
+                    SidebarRow(icon: tree.isMissing ? "questionmark.folder" : tree.lockReason != nil ? "lock" : "folder", title: tree.name,
+                               changes: model.worktreeStatus[tree.path]?.changedFileCount ?? 0, selected: model.selection == .worktree(tree.path),
+                               doubleClick: { model.open(tree) }) { model.center = .graph; model.selection = .worktree(tree.path) }
+                        .contextMenu { MenuItems(actions: model.actions(for: tree)) }
+                        .help((tree.branch ?? "No branch checked out") + "\n" + (tree.path as NSString).abbreviatingWithTildeInPath)
+                } else {
+                    SidebarRow(icon: "checkmark", title: tree.name, bold: true, changes: model.status.changedFileCount) {
+                        if model.status.isClean { if let sha = model.status.headSha { model.reveal(sha) } } else { model.center = .graph; model.selection = .workingCopy }
+                    }
+                    .help("The folder open in this tab")
+                }
+            }
+        }
+    }
+
     private var remotes: some View {
         section("Remote", "cloud", count: model.remotes.count) { model.sheet = .addRemote } content: {
             ForEach(model.remotes) { remote in
@@ -123,6 +144,8 @@ struct SidebarRow: View {
     var bold = false
     var ahead = 0
     var behind = 0
+    /// Files with uncommitted changes.
+    var changes = 0
     var selected = false
     var doubleClick: (() -> Void)?
     let action: () -> Void
@@ -140,6 +163,10 @@ struct SidebarRow: View {
             Image(systemName: icon).font(.system(size: 10)).foregroundStyle(bold ? Theme.accent : Theme.secondary).frame(width: 16)
             Text(title).lineLimit(1).truncationMode(.middle).fontWeight(bold ? .semibold : .regular)
             Spacer(minLength: 4)
+            if changes > 0 {
+                Text("\(changes)").foregroundStyle(Theme.warning).monospacedDigit()
+                    .accessibilityLabel(changes == 1 ? "1 uncommitted change" : "\(changes) uncommitted changes")
+            }
             if ahead > 0 { Text("\(ahead)↑").foregroundStyle(Theme.secondary).monospacedDigit() }
             if behind > 0 { Text("\(behind)↓").foregroundStyle(Theme.secondary).monospacedDigit() }
         }

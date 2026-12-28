@@ -53,8 +53,13 @@ func copyToClipboard(_ text: String) {
 extension RepoModel {
     func actions(for ref: Ref) -> [MenuAction] {
         let current = status.branch ?? "HEAD"
+        let elsewhere = worktree(using: ref)
         var list: [MenuAction] = []
-        if !ref.isHead { list.append(MenuAction(title: "Check Out \(ref.name)") { self.checkout(ref) }) }
+        if let elsewhere { list.append(MenuAction(title: "Open Worktree \(elsewhere.name)") { self.open(elsewhere) }) }
+        else if !ref.isHead {
+            list.append(MenuAction(title: "Check Out \(ref.name)") { self.checkout(ref) })
+            if canAddWorktree(for: ref) { list.append(MenuAction(title: "New Worktree for \(ref.name)…") { self.sheet = .createWorktree(branch: ref) }) }
+        }
         if !ref.isHead, ref.kind != .tag {
             list += [MenuAction(title: "Merge \(ref.name) into \(current)") { self.merge(ref.name) },
                      MenuAction(title: "Rebase \(current) onto \(ref.name)") { self.rebase(onto: ref.name) }]
@@ -72,7 +77,7 @@ extension RepoModel {
                 if slug != nil { list.append(MenuAction(title: "New Pull Request…") { self.sheet = .pullRequest() }) }
             }
             list += [.divider, MenuAction(title: "Rename…") { self.sheet = .renameBranch(ref) },
-                     MenuAction(title: "Delete…", destructive: true, enabled: !ref.isHead) { self.delete(ref) }]
+                     MenuAction(title: "Delete…", destructive: true, enabled: !ref.isHead && elsewhere == nil) { self.delete(ref) }]
         case .remote:
             list += [.divider, MenuAction(title: "Delete from Remote…", destructive: true) { self.delete(ref) }]
         case .tag:
@@ -88,8 +93,11 @@ extension RepoModel {
         guard source.id != target.id, source.sha != target.sha, source.kind != .tag, target.kind != .tag else { return [] }
         let targetIsBehind = History.contains(target.sha, in: source.sha, commits: commits)
         let sourceIsBehind = History.contains(source.sha, in: target.sha, commits: commits)
+        // A branch that's checked out in another folder can only be changed there.
+        let canMoveSource = source.kind == .local && worktree(using: source) == nil
+        let canMoveTarget = target.kind == .local && worktree(using: target) == nil
         var list: [MenuAction] = []
-        if target.kind == .local, !sourceIsBehind {
+        if canMoveTarget, !sourceIsBehind {
             if targetIsBehind {
                 list += [MenuAction(title: "Fast-Forward \(target.name) to \(source.name)") { self.fastForward(target, to: source) },
                          MenuAction(title: "Merge \(source.name) into \(target.name) with a Merge Commit") { self.merge(source, into: target, noFastForward: true) }]
@@ -97,13 +105,13 @@ extension RepoModel {
                 list.append(MenuAction(title: "Merge \(source.name) into \(target.name)") { self.merge(source, into: target) })
             }
         }
-        if source.kind == .local, !targetIsBehind {
+        if canMoveSource, !targetIsBehind {
             // With nothing of its own to replay, a rebase only moves the branch forward.
             list.append(sourceIsBehind
                 ? MenuAction(title: "Fast-Forward \(source.name) to \(target.name)") { self.fastForward(source, to: target) }
                 : MenuAction(title: "Rebase \(source.name) onto \(target.name)") { self.rebase(source, onto: target) })
         }
-        if source.kind == .local, !sourceIsBehind, operation == nil {
+        if canMoveSource, !sourceIsBehind, operation == nil {
             list.append(MenuAction(title: "Interactive Rebase \(source.name) onto \(target.name)…") { self.planRebase(source, onto: target) })
         }
         if source.kind == .local, !sourceIsBehind, slug != nil, account.isSignedIn, let remote = defaultRemote {
@@ -133,6 +141,7 @@ extension RepoModel {
             MenuAction(title: "Check Out This Commit") { self.checkout(detached: commit.sha) },
             MenuAction(title: "New Branch Here…") { self.sheet = .createBranch(at: commit.sha) },
             MenuAction(title: "New Tag Here…") { self.sheet = .createTag(at: commit.sha) },
+            MenuAction(title: "New Worktree Here…") { self.sheet = .createWorktree(at: commit.sha) },
             .divider,
             MenuAction(title: "Cherry-Pick onto \(current)") { self.cherryPick(commit) },
             MenuAction(title: "Revert") { self.revert(commit) },
@@ -177,16 +186,21 @@ extension RepoModel {
                 list.append(MenuAction(title: "Ignore", children: options))
             }
         case .staged: list.append(MenuAction(title: "Unstage") { self.unstage([file]) })
-        case .commit: break
+        case .commit, .worktree, .comparison: break
         }
         let tracked = file.kind != .untracked && file.kind != .added
         var sha: String?
         if case .commit(let s) = source { sha = s }
-        list += [.divider,
-                 MenuAction(title: "File History", enabled: tracked || sha != nil) { self.center = .history(file.path) },
-                 MenuAction(title: "Blame", enabled: (tracked || sha != nil) && file.kind != .deleted) { self.center = .blame(file.path, at: sha) },
-                 .divider]
-        let url = git.root.appendingPathComponent(file.path)
+        var root = git.root
+        switch source {
+        case .worktree(let path, _), .comparison(let path, _): root = URL(fileURLWithPath: path)
+        default:
+            list += [.divider,
+                     MenuAction(title: "File History", enabled: tracked || sha != nil) { self.center = .history(file.path) },
+                     MenuAction(title: "Blame", enabled: (tracked || sha != nil) && file.kind != .deleted) { self.center = .blame(file.path, at: sha) },
+                     .divider]
+        }
+        let url = root.appendingPathComponent(file.path)
         let exists = FileManager.default.fileExists(atPath: url.path)
         list += [MenuAction(title: "Open", enabled: exists) { NSWorkspace.shared.open(url) },
                  MenuAction(title: "Show in Finder", enabled: exists) { NSWorkspace.shared.activateFileViewerSelecting([url]) },

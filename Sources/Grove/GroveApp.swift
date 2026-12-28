@@ -56,6 +56,7 @@ struct RepositoryCommands: View {
             Button("Push") { app.active?.push() }.keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
             Button("New Branch…") { app.active?.sheet = .createBranch(at: nil) }.keyboardShortcut("b")
+            Button("New Worktree…") { app.active?.sheet = .createWorktree() }.keyboardShortcut("b", modifiers: [.command, .shift])
             Button("Stash Changes…") { app.active?.sheet = .stash }
             Button("Stage All Changes") { app.active?.stageAll() }.keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Undo Last Commit…") { app.active?.undoLastCommit() }
@@ -64,9 +65,7 @@ struct RepositoryCommands: View {
             Divider()
             Button("Show in Finder") { if let r = app.active { NSWorkspace.shared.open(r.git.root) } }
             Button("Open in Terminal") {
-                if let r = app.active, let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Terminal") {
-                    NSWorkspace.shared.open([r.git.root], withApplicationAt: terminal, configuration: NSWorkspace.OpenConfiguration())
-                }
+                if let r = app.active { openInTerminal(r.git.root) }
             }
         }
     }

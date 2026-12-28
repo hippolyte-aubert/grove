@@ -47,11 +47,18 @@ struct DiffView: View {
     @AppStorage("splitDiff") private var split = false
     @State private var showLarge = false
 
-    private var isWorking: Bool { if case .commit = target.source { false } else { true } }
+    /// Only the open folder's changes can be staged or discarded from here.
+    private var isWorking: Bool { target.source == .staged || target.source == .unstaged }
+    private var subtitle: String {
+        switch target.source {
+        case .worktree(let path, _), .comparison(let path, _): "in " + (path as NSString).lastPathComponent
+        default: ""
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            PaneHeader(model: model, icon: target.file.kind.symbol, title: target.file.path) {
+            PaneHeader(model: model, icon: target.file.kind.symbol, title: target.file.path, subtitle: subtitle) {
                 if let diff = model.diff, !diff.isBinary {
                     Text("+\(diff.additions)").foregroundStyle(Theme.added).monospacedDigit()
                     Text("−\(diff.deletions)").foregroundStyle(Theme.removed).monospacedDigit()
@@ -85,7 +92,7 @@ struct DiffView: View {
             switch target.source {
             case .staged: Button("Unstage File") { model.unstage([target.file]) }
             case .unstaged: Button("Stage File") { model.stage([target.file]) }
-            case .commit: EmptyView()
+            default: EmptyView()
             }
         }
     }

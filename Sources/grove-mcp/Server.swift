@@ -7,7 +7,7 @@ typealias JSON = [String: Any]
 final class Server: @unchecked Sendable {
     static let modernVersion = "2026-07-28"
     static let legacyVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-    private static let info: JSON = ["name": "grove", "title": "Grove", "version": "1.1.0"]
+    private static let info: JSON = ["name": "grove", "title": "Grove", "version": "1.2.0"]
     private static let instructions = """
         Grove reads a git repository, stages changes and resolves merge conflicts. \
         Use it to stage part of a file (diff, then stage_lines) or to work through conflicts (conflicts, then \

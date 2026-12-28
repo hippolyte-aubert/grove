@@ -47,14 +47,14 @@ public enum History {
 public enum GraphLayout {
     private struct Slot { var sha: String; var dashed: Bool }
 
-    /// - Parameter workingCopyParent: when set, a row for uncommitted changes is
-    ///   emitted first and joined to this commit (HEAD) by a dashed line in lane 0.
-    public static func rows(for commits: [Commit], workingCopyParent: String?, includeWorkingCopy: Bool) -> [GraphRow] {
+    /// - Parameter workingCopies: one entry per folder with uncommitted changes, holding the commit
+    ///   it has checked out. Each gets a row above the commits, joined to that commit by a dashed line.
+    public static func rows(for commits: [Commit], workingCopies: [String?] = []) -> [GraphRow] {
         var lanes: [Slot?] = []
         /// sha → lanes waiting for it, so lookups don't scan every lane.
         var waiting: [String: [Int]] = [:]
         var rows: [GraphRow] = []
-        rows.reserveCapacity(commits.count + 1)
+        rows.reserveCapacity(commits.count + workingCopies.count)
 
         func firstFree(after minimum: Int = 0) -> Int {
             if minimum < lanes.count, let free = lanes[minimum...].firstIndex(where: { $0 == nil }) { return free }
@@ -66,11 +66,12 @@ public enum GraphLayout {
             waiting[sha, default: []].append(column)
         }
 
-        if includeWorkingCopy {
-            var row = GraphRow(column: 0)
-            if let parent = workingCopyParent {
+        for parent in workingCopies {
+            var row = GraphRow(column: lanes.count)
+            row.through = lanes.indices.map { GraphLane(column: $0, dashed: true) }
+            if let parent {
                 occupy(firstFree(), parent, dashed: true)
-                row.out = [GraphLane(column: 0, dashed: true)]
+                row.out = [GraphLane(column: row.column, dashed: true)]
             }
             rows.append(row)
         }

@@ -48,6 +48,11 @@ public struct Ref: Identifiable, Hashable, Sendable {
         }
     }
 
+    /// The local branch a remote one is checked out as: `origin/main` → `main`.
+    public var localName: String {
+        kind == .remote ? name.split(separator: "/", maxSplits: 1).last.map(String.init) ?? name : name
+    }
+
     /// `refs/remotes/origin/main` → `origin/main`.
     public var upstreamName: String? {
         upstream.map { $0.hasPrefix("refs/remotes/") ? String($0.dropFirst("refs/remotes/".count)) : $0 }
