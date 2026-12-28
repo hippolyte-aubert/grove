@@ -115,8 +115,8 @@ struct DiffView: View {
     private func lines(_ diff: FileDiff) -> some View {
         GeometryReader { proxy in
             let longest = CGFloat(diff.hunks.lazy.flatMap(\.lines).map { DiffText.display($0).count }.max() ?? 0) * Theme.monoAdvance
-            let width = max(proxy.size.width, split ? 2 * (longest + 70) : longest + 130)
-            ScrollView([.vertical, .horizontal]) {
+            // Side by side, each half gets half the pane and wraps, so both versions stay in view.
+            ScrollView(split ? .vertical : [.vertical, .horizontal]) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(diff.hunks) { hunk in
                         hunkHeader(hunk)
@@ -127,15 +127,17 @@ struct DiffView: View {
                                     Theme.border.frame(width: 1)
                                     side(row.right, old: false)
                                 }
+                                .fixedSize(horizontal: false, vertical: true)
                             }
                         } else {
                             ForEach(hunk.lines) { inline($0) }
                         }
                     }
                 }
-                .frame(width: width, alignment: .leading)
+                .frame(width: split ? nil : max(proxy.size.width, longest + 130), alignment: .leading)
                 .frame(minHeight: proxy.size.height, alignment: .top)
             }
+            .id(split)  // so a sideways scroll doesn't carry over
         }
     }
 
@@ -184,14 +186,15 @@ struct DiffView: View {
     @ViewBuilder private func side(_ line: DiffLine?, old: Bool) -> some View {
         if let line {
             let selected = model.selectedLines.contains(line.id)
-            selectable(line) { HStack(spacing: 0) {
+            selectable(line) { HStack(alignment: .firstTextBaseline, spacing: 0) {
                 number(old ? line.oldNumber : line.newNumber)
-                DiffText(line: line)
+                DiffText(line: line, wraps: true)
             }
-            .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading).clipped()
+            .padding(.vertical, 1.5)
+            .frame(maxWidth: .infinity, minHeight: 18, maxHeight: .infinity, alignment: .topLeading)
             .background(background(line.kind, selected))
             .overlay(alignment: .leading) { if selected { Theme.accent.frame(width: 3) } } }
-        } else { Theme.panel.opacity(0.6).frame(maxWidth: .infinity, minHeight: 18) }
+        } else { Theme.panel.opacity(0.6).frame(maxWidth: .infinity, minHeight: 18, maxHeight: .infinity) }
     }
 
     private func number(_ n: Int?) -> some View {
@@ -210,12 +213,13 @@ struct DiffView: View {
 
 struct DiffText: View {
     let line: DiffLine
+    var wraps = false
     static func display(_ line: DiffLine) -> String { String(line.text.replacingOccurrences(of: "\t", with: "    ").prefix(2000)) }
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(line.kind == .addition ? "+" : line.kind == .deletion ? "−" : " ").frame(width: 16)
                 .foregroundStyle(line.kind == .addition ? Theme.added : Theme.removed)
-            Text(Self.display(line)).fixedSize()
+            Text(Self.display(line)).fixedSize(horizontal: !wraps, vertical: true)
             if line.noNewline { Text("  no newline at end").foregroundStyle(Theme.secondary).italic() }
         }
         .font(Theme.mono).foregroundStyle(Theme.text)
