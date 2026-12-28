@@ -4,8 +4,8 @@ import AppKit
 /// Development aid: `Grove --ui-check steps.txt outdir /repo…` plays mouse and keyboard
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
-///     click X Y | dclick X Y | type TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE | redraw COUNT |
-///     drag X Y X Y | pick MENU ITEM | wait SECONDS | shot NAME | dark | light
+///     click X Y | dclick X Y | type TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
+///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | wait SECONDS | shot NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
 @MainActor
@@ -69,6 +69,10 @@ enum UICheck {
                     if depth == path.count - 1 { print(argument, menu?.items[index].isEnabled == true ? "enabled" : "DISABLED"); menu?.performActionForItem(at: index) } else { menu = menu?.items[index].submenu }
                 }
                 await pause(0.6)
+            case "press":  // a button in a dialog
+                func find(_ view: NSView) -> NSButton? { (view as? NSButton).flatMap { $0.title == argument ? $0 : nil } ?? view.subviews.lazy.compactMap(find).first }
+                if let button = window.contentView.flatMap(find) { button.performClick(nil) } else { print("no button \(argument)") }
+                await pause(1.5)
             case "wait": await pause(Double(argument) ?? 1)
             case "dark": NSApp.appearance = NSAppearance(named: .darkAqua); await pause(0.4)
             case "light": NSApp.appearance = NSAppearance(named: .aqua); await pause(0.4)
@@ -88,9 +92,21 @@ enum UICheck {
                 if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } else { print("no drop item \(argument)") }
                 await pause(1.2)
             case "history": AppModel.shared.active?.center = .history(argument); await pause(0.8)
-            case "action":  // from the menu of the selected worktree
-                if let model = AppModel.shared.active, case .worktree(let path) = model.selection, let tree = model.otherWorktrees.first(where: { $0.path == path }),
-                   let item = model.actions(for: tree).first(where: { $0.title == argument }) {
+            case "action", "branch":  // from the menu of the selected commit or worktree, or of the branch named first
+                var actions: [MenuAction] = [], argument = argument
+                if parts[0] == "branch", let model = AppModel.shared.active, let split = argument.range(of: " > ") {
+                    if let ref = model.refs.first(where: { $0.name == argument[..<split.lowerBound] }) { actions = model.actions(for: ref) }
+                    argument = String(argument[split.upperBound...])
+                } else if let model = AppModel.shared.active {
+                    if case .worktree(let path) = model.selection, let tree = model.otherWorktrees.first(where: { $0.path == path }) { actions = model.actions(for: tree) }
+                    if case .commit(let sha) = model.selection, let commit = model.commits.first(where: { $0.sha == sha }) { actions = model.actions(for: commit) }
+                }
+                var item: MenuAction?
+                for title in argument.components(separatedBy: " > ") {
+                    item = actions.first { $0.title == title }
+                    actions = item?.children ?? []
+                }
+                if let item {
                     print("action \(argument)", item.enabled ? "enabled" : "DISABLED")
                     if item.enabled { item.action() }
                 } else { print("no action \(argument)") }

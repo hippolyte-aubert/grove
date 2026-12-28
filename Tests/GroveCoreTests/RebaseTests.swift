@@ -37,14 +37,14 @@ import Testing
         p.set(.squash, for: [b])
         p.set(.drop, for: [d])
         #expect(p.message(for: c) == "c\n\nb" && p.resultCount == 3 && p.rewritten.count == 5)
-        try await s.repo.rebase(p)
+        try await s.repo.recorded(UndoableAction("Rebased")) { try await s.repo.rebase(p) }
 
         #expect(try await messages(s) == ["base", "#42 It's \"$HOME\" `x`\n\n# not a comment\nbody", "c\n\nb", "e"])
         #expect(s.exists("b.txt") && s.exists("c.txt") && !s.exists("d.txt"))
         #expect(try await s.repo.status().branch == "main")
         #expect(try await s.ref("bystander").sha == bystander)
 
-        try await s.repo.undoRebase(to: p.tip)
+        try await s.repo.undo(try #require(try await s.repo.undoHistory().first))
         #expect(try await s.head() == p.tip && s.exists("d.txt"))
     }
 

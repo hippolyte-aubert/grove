@@ -63,7 +63,8 @@ struct RepoView: View {
                 tool("Branch", "arrow.triangle.branch", "New branch (⌘B)") { model.sheet = .createBranch(at: nil) }
                 tool("Stash", "tray.and.arrow.down", "Set your changes aside", enabled: !model.status.isClean) { model.sheet = .stash }
                 tool("Pop", "tray.and.arrow.up", "Restore the latest stash", enabled: !model.stashes.isEmpty) { if let s = model.stashes.first { model.pop(s) } }
-                tool("Undo", "arrow.uturn.backward", "Undo the last commit and keep its changes, or undo the rebase you just did", enabled: model.status.headSha != nil && model.operation == nil) { model.undo() }
+                tool("Undo", "arrow.uturn.backward", "Undo your last action", enabled: model.operation == nil && (model.status.headSha != nil || !model.history.isEmpty)) { model.undo() }
+                tool("History", "clock.arrow.circlepath", "See recent actions and take them back (⌥⌘Z)") { model.sheet = .history }
             }
             .disabled(model.busy != nil)
             Spacer(minLength: 12)

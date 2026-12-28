@@ -60,6 +60,7 @@ struct RepositoryCommands: View {
             Button("Stash Changes…") { app.active?.sheet = .stash }
             Button("Stage All Changes") { app.active?.stageAll() }.keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Undo Last Commit…") { app.active?.undoLastCommit() }
+            Button("Undo History…") { app.active?.sheet = .history }.keyboardShortcut("z", modifiers: [.command, .option])
             Button("Interactive Rebase…") { app.active?.planRebaseFromSelection() }.keyboardShortcut("r", modifiers: [.command, .option])
             Button("New Pull Request…") { app.active?.sheet = .pullRequest() }
             Divider()

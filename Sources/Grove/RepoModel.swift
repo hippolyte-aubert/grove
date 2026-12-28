@@ -53,6 +53,7 @@ enum RepoSheet: Identifiable {
     /// nil means the checked-out branch, and a suggested base.
     case pullRequest(head: Ref? = nil, base: String? = nil)
     case rebase(RebasePlan)
+    case history
     /// A worktree for `branch`, or for a new branch starting at `sha` or the current commit.
     case createWorktree(branch: Ref? = nil, at: String? = nil)
     var id: String {
@@ -67,6 +68,7 @@ enum RepoSheet: Identifiable {
         case .pullRequest: "pr"
         case .rebase: "rebase"
         case .createWorktree: "worktree"
+        case .history: "history"
         }
     }
 }
@@ -87,6 +89,8 @@ final class RepoModel: ObservableObject, Identifiable {
     @Published private(set) var stashes: [Stash] = []
     @Published private(set) var remotes: [Remote] = []
     @Published private(set) var operation: OngoingOperation?
+    /// What was done in this folder, newest first.
+    @Published private(set) var history: [ActionRecord] = []
     /// Every folder of this repository, including the open one.
     @Published private(set) var worktrees: [Worktree] = []
     private(set) var otherWorktrees: [Worktree] = []
@@ -139,8 +143,6 @@ final class RepoModel: ObservableObject, Identifiable {
     private var refreshing = false, refreshAgain = false
     private var centerTask: Task<Void, Never>?, detailTask: Task<Void, Never>?, noticeTask: Task<Void, Never>?
     private var fetchLoop: Task<Void, Never>?
-    /// Where the branch was before the latest interactive rebase, and where that left it once it finished.
-    private var lastRebase: (branch: String?, before: String, after: String?)?
 
     init(git: GitRepository, account: AccountModel) {
         self.git = git
@@ -206,8 +208,9 @@ final class RepoModel: ObservableObject, Identifiable {
             async let newStashes = git.stashes()
             async let newRemotes = git.remotes()
             async let newWorktrees = git.worktrees()
+            async let newHistory = git.undoHistory()
             let (refs, status, stashes, remotes) = try await (newRefs, newStatus, newStashes, newRemotes)
-            let worktrees = (try? await newWorktrees) ?? []
+            let worktrees = (try? await newWorktrees) ?? [], history = (try? await newHistory) ?? []
             if gitDirectory == nil { gitDirectory = try await git.gitDirectory() }
             let others = worktrees.filter { !$0.isAt(git.root) }
             // Their branches are in the history already; commits checked out without one may not be.
@@ -234,6 +237,7 @@ final class RepoModel: ObservableObject, Identifiable {
             self.stashes = stashes
             self.remotes = remotes
             self.worktrees = worktrees
+            if history != self.history { self.history = history }
             otherWorktrees = others
             operation = gitDirectory.flatMap(GitRepository.ongoingOperation)
             loaded = true
@@ -475,14 +479,15 @@ final class RepoModel: ObservableObject, Identifiable {
         confirmation = Confirmation(title: title, message: String(error.localizedDescription.prefix(1500)), choices: [])
     }
 
-    /// Runs one change at a time, refreshes, and reports the outcome.
-    func perform(_ label: String, done: String? = nil, failure: String? = nil,
+    /// Runs one change at a time, refreshes, and reports the outcome. Changes with a `record` are
+    /// listed in the undo history.
+    func perform(_ label: String, done: String? = nil, failure: String? = nil, record: UndoableAction? = nil,
                  onError: ((Error) -> Bool)? = nil, _ work: @escaping () async throws -> Void) {
         guard busy == nil else { flash("Still working on: \(busy!)"); return }
         busy = label
         Task {
             var caught: Error?
-            do { try await work() } catch { caught = error }
+            do { if let record { try await git.recorded(record, work) } else { try await work() } } catch { caught = error }
             progress = nil
             await refresh()
             busy = nil
@@ -520,22 +525,24 @@ final class RepoModel: ObservableObject, Identifiable {
         let untracked = files.filter { $0.kind == .untracked }.count
         let what = files.count == 1 ? "“\(files[0].name)”" : "\(files.count) files"
         var message = ""
-        if files.count > untracked { message = "Unstaged edits will be lost. This can't be undone." }
+        if files.count > untracked { message = "You can bring unstaged edits back from Undo History." }
         if untracked > 0 { message += (message.isEmpty ? "" : " ") + "New files will be moved to the Trash." }
         confirm("Discard changes in \(what)?", message, button: "Discard") { [self] in
-            perform("Discarding") { [git] in try await git.discard(files) }
+            let edited = files.filter { $0.kind != .untracked }.map(\.path)
+            perform("Discarding", record: UndoableAction("Discarded changes in \(what)", saves: .files(edited))) { [git] in try await git.discard(files) }
         }
     }
 
     func applyLines(_ action: GitRepository.LineAction, _ lines: Set<Int>) {
         guard case .diff(let target) = center, let diff else { return }
         let work = { [self] in
-            perform(action == .stage ? "Staging lines" : action == .unstage ? "Unstaging lines" : "Discarding lines") { [git] in
+            let record = action == .discard ? UndoableAction("Discarded lines in “\(target.file.name)”", saves: .files([target.file.path])) : nil
+            perform(action == .stage ? "Staging lines" : action == .unstage ? "Unstaging lines" : "Discarding lines", record: record) { [git] in
                 try await git.apply(action, lines: lines, of: diff, file: target.file)
             }
         }
         if action == .discard {
-            confirm("Discard these lines?", "They'll be removed from “\(target.file.name)” on disk. This can't be undone.", button: "Discard", action: work)
+            confirm("Discard these lines?", "They'll be removed from “\(target.file.name)” on disk. You can bring them back from Undo History.", button: "Discard", action: work)
         } else { work() }
     }
 
@@ -561,7 +568,9 @@ final class RepoModel: ObservableObject, Identifiable {
     func commit(thenPush: Bool = false) {
         guard canCommit else { return }
         let text = message, amending = amend
-        perform(amending ? "Amending" : "Committing", done: amending ? "Commit amended" : "Committed", failure: "Couldn't commit") { [self] in
+        let subject = text.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n").first.map(String.init) ?? ""
+        perform(amending ? "Amending" : "Committing", done: amending ? "Commit amended" : "Committed", failure: "Couldn't commit",
+                record: UndoableAction("\(amending ? "Amended" : "Committed") “\(subject)”", move: .soft)) { [self] in
             try await git.commit(message: text, amend: amending)
             message = ""
             amend = false
@@ -579,15 +588,47 @@ final class RepoModel: ObservableObject, Identifiable {
         if message.isEmpty { Task { message = (try? await git.lastCommitMessage()) ?? "" } }
     }
 
-    /// Undoes the latest interactive rebase if nothing has happened since, otherwise the last commit.
+    /// Takes back the latest action in the history if this folder is still as that left it, otherwise the last commit.
     func undo() {
-        guard let last = lastRebase, last.after != nil, last.after == status.headSha, last.branch == status.branch else { return undoLastCommit() }
-        confirm("Undo the rebase?", "\(last.branch ?? "HEAD") goes back to the commits it had before.", button: "Undo Rebase") { [self] in
-            perform("Undoing the rebase", done: "Rebase undone") { [self] in
-                try await git.undoRebase(to: last.before)
-                lastRebase = nil
-            }
+        guard let record = history.first(where: { !$0.isUndone && $0.kind != .undid }) else { return undoLastCommit() }
+        Task {
+            guard let preview = try? await git.undoPreview(record), preview.isLatest else { return undoLastCommit() }
+            ask(toUndo: record, preview)
         }
+    }
+
+    /// From the history window, which closes first so that the question can be shown.
+    func undo(_ record: ActionRecord) {
+        sheet = nil
+        Task {
+            try? await Task.sleep(for: .milliseconds(350))
+            do { ask(toUndo: record, try await git.undoPreview(record)) } catch { show(error: error, title: "Couldn't read the undo history") }
+        }
+    }
+
+    private func ask(toUndo record: ActionRecord, _ preview: UndoPreview) {
+        let verb = record.kind == .undid ? "Redo" : "Undo"
+        if let problem = preview.problem {
+            confirmation = Confirmation(title: "Can't \(verb.lowercased()) \(record.quotedTitle) right now", message: problem, choices: [])
+            return
+        }
+        var notes = record.effects
+        if !preview.changedSince.isEmpty {
+            let names = ListFormatter.localizedString(byJoining: preview.changedSince)
+            notes.append("\(names) changed again after this, and that is taken back too. Undo History lets you return to it.")
+        }
+        if preview.removesPushedCommits { notes.append("The remote keeps the commits it already has. Removing them there would take a force push.") }
+        let commit = commits.first { $0.sha == status.headSha }
+        confirmation = Confirmation(title: "\(verb) \(record.quotedTitle)?", message: notes.joined(separator: " "), choices: [.init(title: verb) { [self] in
+            perform("\(verb)ing", done: verb == "Undo" ? "Undone" : "Redone", failure: "Couldn't \(verb.lowercased()) that") { [self] in
+                let text = try? await git.lastCommitMessage()
+                try await git.undo(record)
+                // Taking back a commit leaves its changes staged, ready to commit again.
+                guard record.move == .soft, let commit, try await git.status().headSha == commit.parents.first else { return }
+                if message.isEmpty, let text { message = text }
+                selection = .workingCopy
+            }
+        }])
     }
 
     func undoLastCommit() {
@@ -597,7 +638,7 @@ final class RepoModel: ObservableObject, Identifiable {
                 "The commit is removed from this branch and its changes stay staged."
                     + (pushed ? " It has already been pushed, so you'd need a force push to remove it from the remote." : ""),
                 button: "Undo Commit") { [self] in
-            perform("Undoing commit", done: "Commit undone") { [self] in
+            perform("Undoing commit", done: "Commit undone", record: UndoableAction("Removed commit “\(commit.subject)”", move: .soft)) { [self] in
                 let old = try await git.lastCommitMessage()
                 try await git.undoLastCommit()
                 if message.isEmpty { message = old }
@@ -608,16 +649,22 @@ final class RepoModel: ObservableObject, Identifiable {
 
     // MARK: Branches
 
+    private var current: String { status.branch ?? "HEAD" }
+    /// Menus pass a branch name or a full commit.
+    private func short(_ name: String) -> String { name.count >= 40 && name.allSatisfy(\.isHexDigit) ? String(name.prefix(7)) : name }
+
     func checkout(_ ref: Ref) {
         // Git allows a branch in one folder at a time, so go to that folder.
         if let tree = worktree(using: ref) { return open(tree) }
-        perform("Checking out \(ref.name)", done: "On \(ref.name)", failure: "Couldn't check out \(ref.name)", onError: { [self] error in
+        perform("Checking out \(ref.name)", done: "On \(ref.name)", failure: "Couldn't check out \(ref.name)",
+                record: UndoableAction("Checked out \(ref.name)", isCheckout: true), onError: { [self] error in
             guard error.localizedDescription.contains("would be overwritten by checkout") else { return false }
             confirmation = Confirmation(
                 title: "Your uncommitted changes conflict with \(ref.name)",
                 message: "Stash them to switch now. You can restore them later from Stashes.",
                 choices: [.init(title: "Stash and Switch") { [self] in
-                    perform("Checking out \(ref.name)", done: "On \(ref.name). Your changes are in Stashes.") { [git] in
+                    perform("Checking out \(ref.name)", done: "On \(ref.name). Your changes are in Stashes.",
+                            record: UndoableAction("Checked out \(ref.name)", isCheckout: true)) { [git] in
                         try await git.stashPush(message: "Before switching to \(ref.name)", includeUntracked: true)
                         try await git.checkout(ref)
                     }
@@ -626,21 +673,25 @@ final class RepoModel: ObservableObject, Identifiable {
         }) { [git] in try await git.checkout(ref) }
     }
     func checkout(detached sha: String) {
-        perform("Checking out", failure: "Couldn't check out that commit") { [git] in try await git.checkoutDetached(sha) }
+        perform("Checking out", failure: "Couldn't check out that commit", record: UndoableAction("Checked out \(sha.prefix(7))", isCheckout: true)) { [git] in try await git.checkoutDetached(sha) }
     }
     func createBranch(_ name: String, at sha: String?, checkout: Bool) {
-        perform("Creating \(name)", done: "Created \(name)") { [git] in try await git.createBranch(name, at: sha, checkout: checkout) }
+        perform("Creating \(name)", done: "Created \(name)", record: UndoableAction("Created branch \(name)")) { [git] in try await git.createBranch(name, at: sha, checkout: checkout) }
     }
-    func rename(_ ref: Ref, to name: String) { perform("Renaming", done: "Renamed to \(name)") { [git] in try await git.renameBranch(ref.name, to: name) } }
+    func rename(_ ref: Ref, to name: String) {
+        let record = UndoableAction("Renamed \(ref.name) to \(name)", rename: BranchRename(from: ref.name, to: name))
+        perform("Renaming", done: "Renamed to \(name)", record: record) { [git] in try await git.renameBranch(ref.name, to: name) }
+    }
 
     func delete(_ ref: Ref) {
         switch ref.kind {
         case .local:
             confirm("Delete branch “\(ref.name)”?", "The remote copy, if there is one, stays.", button: "Delete") { [self] in
-                perform("Deleting \(ref.name)", done: "Deleted \(ref.name)", onError: { [self] error in
+                let record = UndoableAction("Deleted branch \(ref.name)")
+                perform("Deleting \(ref.name)", done: "Deleted \(ref.name)", record: record, onError: { [self] error in
                     guard error.localizedDescription.contains("not fully merged") else { return false }
-                    confirm("“\(ref.name)” has commits that aren't merged", "Deleting it can lose that work.", button: "Delete Anyway") { [self] in
-                        perform("Deleting \(ref.name)", done: "Deleted \(ref.name)") { [git] in try await git.deleteBranch(ref.name, force: true) }
+                    confirm("“\(ref.name)” has commits that aren't merged", "You can bring it back from Undo History.", button: "Delete Anyway") { [self] in
+                        perform("Deleting \(ref.name)", done: "Deleted \(ref.name)", record: record) { [git] in try await git.deleteBranch(ref.name, force: true) }
                     }
                     return true
                 }) { [git] in try await git.deleteBranch(ref.name, force: false) }
@@ -654,7 +705,7 @@ final class RepoModel: ObservableObject, Identifiable {
             }
         case .tag:
             confirm("Delete tag “\(ref.name)”?", "It's removed from this computer only.", button: "Delete") { [self] in
-                perform("Deleting \(ref.name)", done: "Deleted \(ref.name)") { [git] in try await git.deleteTag(ref.name) }
+                perform("Deleting \(ref.name)", done: "Deleted \(ref.name)", record: UndoableAction("Deleted tag \(ref.name)")) { [git] in try await git.deleteTag(ref.name) }
             }
         }
     }
@@ -664,7 +715,7 @@ final class RepoModel: ObservableObject, Identifiable {
     }
 
     func createTag(_ name: String, at sha: String, message: String) {
-        perform("Tagging", done: "Tagged \(name)") { [git] in try await git.createTag(name, at: sha, message: message) }
+        perform("Tagging", done: "Tagged \(name)", record: UndoableAction("Created tag \(name)")) { [git] in try await git.createTag(name, at: sha, message: message) }
     }
     func pushTag(_ ref: Ref) {
         guard let remote = defaultRemote else { sheet = .addRemote; return }
@@ -673,18 +724,21 @@ final class RepoModel: ObservableObject, Identifiable {
         }
     }
 
-    func merge(_ name: String) { perform("Merging \(name)", done: "Merged \(name)") { [git] in try await git.merge(name) } }
-    func rebase(onto name: String) { perform("Rebasing onto \(name)", done: "Rebased onto \(name)") { [git] in try await git.rebase(onto: name) } }
+    func merge(_ name: String) { perform("Merging \(name)", done: "Merged \(name)", record: UndoableAction("Merged \(short(name)) into \(current)")) { [git] in try await git.merge(name) } }
+    func rebase(onto name: String) { perform("Rebasing onto \(name)", done: "Rebased onto \(name)", record: UndoableAction("Rebased \(current) onto \(short(name))")) { [git] in try await git.rebase(onto: name) } }
     func merge(_ source: Ref, into target: Ref, noFastForward: Bool = false) {
-        perform("Merging \(source.name) into \(target.name)", done: "Merged \(source.name) into \(target.name)") { [git] in
+        perform("Merging \(source.name) into \(target.name)", done: "Merged \(source.name) into \(target.name)",
+                record: UndoableAction("Merged \(source.name) into \(target.name)")) { [git] in
             try await git.merge(source, into: target, noFastForward: noFastForward)
         }
     }
     func fastForward(_ target: Ref, to source: Ref) {
-        perform("Fast-forwarding \(target.name)", done: "\(target.name) is now at \(source.name)") { [git] in try await git.fastForward(target, to: source) }
+        perform("Fast-forwarding \(target.name)", done: "\(target.name) is now at \(source.name)",
+                record: UndoableAction("Fast-forwarded \(target.name) to \(source.name)")) { [git] in try await git.fastForward(target, to: source) }
     }
     func rebase(_ source: Ref, onto target: Ref) {
-        perform("Rebasing \(source.name) onto \(target.name)", done: "Rebased \(source.name) onto \(target.name)") { [git] in
+        perform("Rebasing \(source.name) onto \(target.name)", done: "Rebased \(source.name) onto \(target.name)",
+                record: UndoableAction("Rebased \(source.name) onto \(target.name)")) { [git] in
             try await git.rebase(source, onto: target)
         }
     }
@@ -717,10 +771,9 @@ final class RepoModel: ObservableObject, Identifiable {
         planRebase(from: commit)
     }
     func rebase(_ plan: RebasePlan) {
-        perform("Rebasing", done: "Rebased. Undo puts it back.", failure: "The rebase didn't work") { [self] in
-            lastRebase = (plan.branch?.name, plan.tip, nil)
+        let title = "Rebased \(plan.branch?.name ?? "HEAD")\(plan.onto.map { " onto \($0)" } ?? "") interactively"
+        perform("Rebasing", done: "Rebased. Undo puts it back.", failure: "The rebase didn't work", record: UndoableAction(title)) { [self] in
             finishedRebase(restored: try await git.rebase(plan))
-            lastRebase?.after = try await git.resolveCommit("HEAD")
         }
     }
     private func finishedRebase(restored: Bool) {
@@ -728,38 +781,38 @@ final class RepoModel: ObservableObject, Identifiable {
         confirmation = Confirmation(title: "Your uncommitted changes are in Stashes",
                                     message: "The rebase finished, but those changes no longer fit on top of it. They're safe: restore them from Stashes and resolve the conflicts.", choices: [])
     }
-    func cherryPick(_ commit: Commit) { perform("Cherry-picking", done: "Cherry-picked \(commit.shortSha)") { [git] in try await git.cherryPick(commit) } }
-    func revert(_ commit: Commit) { perform("Reverting", done: "Reverted \(commit.shortSha)") { [git] in try await git.revert(commit) } }
+    func cherryPick(_ commit: Commit) { perform("Cherry-picking", done: "Cherry-picked \(commit.shortSha)", record: UndoableAction("Cherry-picked “\(commit.subject)”")) { [git] in try await git.cherryPick(commit) } }
+    func revert(_ commit: Commit) { perform("Reverting", done: "Reverted \(commit.shortSha)", record: UndoableAction("Reverted “\(commit.subject)”")) { [git] in try await git.revert(commit) } }
 
     func reset(to commit: Commit, mode: ResetMode) {
         let run = { [self] in
-            perform("Resetting", done: "Reset to \(commit.shortSha)") { [git] in try await git.reset(to: commit.sha, mode: mode) }
+            let record = UndoableAction("Reset \(current) to \(commit.shortSha) (\(mode.rawValue))", move: mode == .hard ? .keep : mode == .mixed ? .mixed : .soft,
+                                        saves: mode == .hard ? .everything(target: commit.sha) : .nothing)
+            perform("Resetting", done: mode == .hard ? "Reset to \(commit.shortSha). Undo puts it back." : "Reset to \(commit.shortSha)", record: record) { [git] in try await git.reset(to: commit.sha, mode: mode) }
         }
         guard mode == .hard else { run(); return }
         confirm("Hard reset to \(commit.shortSha)?",
-                "Uncommitted changes will be lost, and later commits leave \(status.branch ?? "this branch").", button: "Reset", action: run)
+                "Uncommitted changes are removed, and later commits leave \(status.branch ?? "this branch"). Grove saves both first, so you can bring them back from Undo History.",
+                button: "Reset", action: run)
     }
 
     func continueOperation() {
         guard let operation else { return }
-        perform("Continuing \(operation.rawValue)", done: "Done") { [self] in
+        perform("Continuing \(operation.rawValue)", done: "Done", record: UndoableAction("Finished the \(operation.rawValue)")) { [self] in
             finishedRebase(restored: try await git.continueOperation(operation))
-            if operation == .rebase { lastRebase?.after = try await git.resolveCommit("HEAD") }
         }
     }
     func skipOperation() {
         guard let operation else { return }
-        perform("Skipping") { [self] in
+        perform("Skipping", record: UndoableAction("Finished the \(operation.rawValue)")) { [self] in
             finishedRebase(restored: try await git.skipOperation(operation))
-            if operation == .rebase { lastRebase?.after = try await git.resolveCommit("HEAD") }
         }
     }
     func abortOperation() {
         guard let operation else { return }
         confirm("Abort the \(operation.rawValue)?", "The branch goes back to how it was, and any conflict fixes are lost.", button: "Abort") { [self] in
-            perform("Aborting", done: "Aborted") { [self] in
+            perform("Aborting", done: "Aborted", record: UndoableAction("Aborted the \(operation.rawValue)")) { [self] in
                 finishedRebase(restored: try await git.abortOperation(operation))
-                if operation == .rebase { lastRebase = nil }
             }
         }
     }
@@ -769,11 +822,11 @@ final class RepoModel: ObservableObject, Identifiable {
     func stash(message: String, includeUntracked: Bool) {
         perform("Stashing", done: "Changes stashed") { [git] in try await git.stashPush(message: message, includeUntracked: includeUntracked) }
     }
-    func pop(_ stash: Stash) { perform("Popping stash", done: "Stash restored") { [git] in try await git.stashPop(stash) } }
+    func pop(_ stash: Stash) { perform("Popping stash", done: "Stash restored", record: UndoableAction("Popped stash “\(stash.message)”")) { [git] in try await git.stashPop(stash) } }
     func apply(_ stash: Stash) { perform("Applying stash", done: "Stash applied") { [git] in try await git.stashApply(stash) } }
     func drop(_ stash: Stash) {
-        confirm("Delete this stash?", "“\(stash.message)” will be lost.", button: "Delete") { [self] in
-            perform("Deleting stash", done: "Stash deleted") { [git] in try await git.stashDrop(stash) }
+        confirm("Delete this stash?", "You can bring “\(stash.message)” back from Undo History.", button: "Delete") { [self] in
+            perform("Deleting stash", done: "Stash deleted", record: UndoableAction("Deleted stash “\(stash.message)”")) { [git] in try await git.stashDrop(stash) }
         }
     }
 
@@ -796,7 +849,7 @@ final class RepoModel: ObservableObject, Identifiable {
         let mode = mode ?? PullMode(rawValue: UserDefaults.standard.string(forKey: "pullMode") ?? "") ?? .fastForward
         guard !remotes.isEmpty else { sheet = .publish; return }
         guard headBranch?.upstream != nil else { flash("This branch isn't on a remote yet. Push it first."); return }
-        perform("Pulling", done: "Pulled", onError: { [self] error in
+        perform("Pulling", done: "Pulled", record: UndoableAction("Pulled \(current)"), onError: { [self] error in
             guard mode == .fastForward, error.localizedDescription.contains("fast-forward") else { return false }
             confirmation = Confirmation(
                 title: "You and the remote both have new commits",

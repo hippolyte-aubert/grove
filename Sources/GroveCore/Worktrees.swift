@@ -122,7 +122,7 @@ extension GitRepository {
     public func removal(of tree: Worktree) async throws -> WorktreeRemoval {
         var unreachable = 0
         if tree.branch == nil, let head = tree.head {
-            unreachable = Int(try await read(["rev-list", "--count", head, "--not", "--branches", "--tags", "--remotes"]).trimmed) ?? 0
+            unreachable = try await unreachableCommits(from: head)
         }
         guard !tree.isMissing else { return WorktreeRemoval(changedFiles: 0, ignored: [], unreachableCommits: unreachable) }
         let folder = GitRepository(root: tree.url)

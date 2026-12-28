@@ -22,11 +22,18 @@ You need Apple's Command Line Tools. Full Xcode isn't required, and there are no
 - **Changes:** stage, unstage or discard files, hunks or single lines. Commit, amend, undo, commit and push.
 - **Branches:** create, rename, delete, check out, merge, rebase, cherry-pick, revert, reset, tag.
 - **Interactive rebase:** right-click a commit and choose **Interactive Rebase from Here** to reorder, reword, squash, fix up or drop it and the commits after it. To move a branch at the same time, drag it onto another one. Undo restores the branch afterwards. Ranges that include a merge commit aren't supported.
+- **Undo history:** a list of what you did in a folder, each with a way back: commits, merges, rebases, pulls, resets, deleted or renamed branches, tags and stashes, and discarded changes. A hard reset saves your uncommitted changes first, and undoing it brings them back. An undo can be undone too.
 - **Worktrees:** see every folder of a repository in the sidebar and graph, with its uncommitted changes, updated as people or agents work in them. Create one for a new or existing branch, open it in a tab, or compare all its work with another branch. Removing one moves its folder to the Trash, says what goes with it, and keeps the branch. Locked worktrees have to be unlocked first.
 - **Remotes:** clone, fetch, pull, push, force push (with lease), publish to GitHub, prune.
 - **Conflicts:** pick a side for each conflict, then continue, skip or abort.
 - **Stashes, file history, blame, commit search, inline and split diffs.**
 - **GitHub:** browse and clone your repositories, see open pull requests, create new ones.
+
+## What the undo history covers
+
+It lists what you do in Grove, for up to 30 days and 100 actions per repository. Commands you run in a terminal, or that an agent runs, aren't listed. It can't undo a push or anything else on a remote, or removing a worktree, whose folder is in the Trash. Untracked files you discard also go to the Trash. A hard reset leaves untracked files alone unless the commit has a file at the same path, and then the old one is saved.
+
+Grove refuses an undo that would overwrite uncommitted work, and says what to do first. The list and the saved changes stay inside the repository's `.git` folder, are never pushed, and don't show up as branches.
 
 ## Signing in to GitHub
 
@@ -71,6 +78,7 @@ It works on the folder it starts in, and agents can name other repositories. To 
 | ⌘B | New branch |
 | ⇧⌘B | New worktree |
 | ⌥⌘R | Interactive rebase from the selected commit |
+| ⌥⌘Z | Undo history |
 | ⇧⌘A | Stage everything |
 | ⌘F | Search commits (Return for the next match) |
 | Esc | Back to the graph |

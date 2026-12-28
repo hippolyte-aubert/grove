@@ -261,7 +261,4 @@ extension GitRepository {
             (ours ? Self.messageOptions : []) + [operation.rawValue, step], in: root,
             environment: ours ? ["GIT_EDITOR": Self.messageEditor] : [:]))
     }
-
-    /// Puts the current branch back where it was before a rebase. Refuses if that would overwrite uncommitted changes.
-    public func undoRebase(to sha: String) async throws { try await run("reset", "--keep", sha) }
 }
