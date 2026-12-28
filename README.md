@@ -1,0 +1,76 @@
+# Grove
+
+A native Mac Git client with a GitKraken-style commit graph and GitHub sign-in. It runs the `git` already on your Mac, so your hooks, config, SSH keys and LFS keep working.
+
+## Run it
+
+    scripts/build-app.sh
+    open dist/Grove.app
+
+You need macOS 14 or later and Apple's Command Line Tools. Full Xcode isn't required, and there are no third-party dependencies.
+
+## What it does
+
+- **Graph:** coloured lanes for every branch, tag, stash and uncommitted change. Double-click a labelled commit to check it out; right-click a commit for everything else.
+- **Drag and drop:** drag a branch label onto another branch in the graph, then choose merge, fast-forward, rebase or new pull request. Only the choices that make sense for those two branches are offered. When a label shows `+2`, drag the `+2` for the other branches on that commit.
+- **Changes:** stage, unstage or discard files, hunks or single lines. Commit, amend, undo, commit and push.
+- **Branches:** create, rename, delete, check out, merge, rebase, cherry-pick, revert, reset, tag.
+- **Remotes:** clone, fetch, pull, push, force push (with lease), publish to GitHub, prune.
+- **Conflicts:** pick a side for each conflict, then continue, skip or abort.
+- **Stashes, file history, blame, commit search, inline and split diffs.**
+- **GitHub:** browse and clone your repositories, see open pull requests, create new ones.
+
+## Signing in to GitHub
+
+- **GitHub CLI:** if `gh` is installed, "Sign in with GitHub" uses its session, or starts its browser sign-in. Grove asks `gh` for the token when it needs one and never stores it.
+- **Your own OAuth app:** needed if you share Grove with people who don't have `gh`. Create an app at https://github.com/settings/applications/new, turn on **Enable Device Flow**, and paste its client ID in Settings. To build it in:
+  `GROVE_GITHUB_CLIENT_ID=... scripts/build-app.sh`
+- **Personal access token:** kept in your keychain.
+
+The token is given to git only for fetch, pull, push and clone, only for github.com, and never on the command line or in git config.
+
+## Tools for AI agents
+
+Grove includes `grove-mcp`, a server that gives AI agents its tools over [MCP](https://modelcontextprotocol.io). Grove doesn't have to be open; if it is, it shows the agent's changes as they happen.
+
+| Tools | What they do |
+| --- | --- |
+| `status` `refs` `log` `show_commit` `diff` `blame` | Read the repository |
+| `stage` `unstage` `stage_lines` `unstage_lines` | Choose what goes in the next commit, down to single lines |
+| `conflicts` `resolve_conflicts` | Read each side of a conflict, then resolve them one by one |
+
+There are no tools to commit, push, reset, discard or delete. A conflict can't be resolved by deleting the file either. If a file changed since the agent last read it, line staging and conflict edits are refused.
+
+These limits apply to Grove's tools only. An agent that can also run shell commands can still use `git` directly.
+
+To add it to Claude Code, put this in `.mcp.json` at the top of your project, or use the same settings in another MCP client:
+
+    {
+      "mcpServers": {
+        "grove": { "command": "/path/to/Grove.app/Contents/MacOS/grove-mcp" }
+      }
+    }
+
+It works on the folder it starts in, and agents can name other repositories. To allow only certain ones, add `"args": ["--repo", "/path/to/repository"]`; repeat `--repo` for more.
+
+## Shortcuts
+
+| Keys | Action |
+| --- | --- |
+| ⌘O / ⇧⌘N / ⌘N | Open / clone / create a repository |
+| ⌘↩ | Commit |
+| ⇧⌘F / ⇧⌘L / ⇧⌘P | Fetch / pull / push |
+| ⌘B | New branch |
+| ⇧⌘A | Stage everything |
+| ⌘F | Search commits (Return for the next match) |
+| Esc | Back to the graph |
+
+## Code
+
+- `Sources/GroveCore`: git commands, parsers, graph layout, patch building, GitHub API. No interface code.
+- `Sources/Grove`: the SwiftUI app. The graph is an AppKit table (`GraphTable.swift`).
+- `Sources/grove-mcp`: the MCP server. `Toolbox.swift` has the tools, `Server.swift` the protocol.
+- `scripts/test.sh`: runs the tests against real temporary repositories.
+- `scripts/ui-check.sh`: plays clicks and keys through the real window and saves snapshots. Steps are described in `UICheck.swift`.
+
+The build is signed for this Mac only. Sharing it with others needs an Apple Developer ID and notarization.

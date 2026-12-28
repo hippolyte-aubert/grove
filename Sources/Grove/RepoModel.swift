@@ -1,0 +1,673 @@
+import AppKit
+import GroveCore
+
+enum Selection: Hashable {
+    case workingCopy
+    case commit(String)
+}
+
+struct DiffTarget: Equatable {
+    enum Source: Equatable { case staged, unstaged, commit(String) }
+    var file: FileChange
+    var source: Source
+}
+
+enum CenterMode: Equatable {
+    case graph
+    case diff(DiffTarget)
+    case conflict(String)
+    case history(String)
+    case blame(String, at: String?)
+}
+
+struct Confirmation: Identifiable {
+    struct Choice { var title: String; var destructive = false; var action: () -> Void }
+    let id = UUID()
+    var title: String
+    var message: String
+    var choices: [Choice]
+}
+
+enum RepoSheet: Identifiable {
+    case createBranch(at: String?), renameBranch(Ref), createTag(at: String), stash, addRemote, editRemote(Remote), publish
+    /// nil means the checked-out branch, and a suggested base.
+    case pullRequest(head: Ref? = nil, base: String? = nil)
+    var id: String {
+        switch self {
+        case .createBranch(let at): "branch\(at ?? "")"
+        case .renameBranch(let r): "rename\(r.id)"
+        case .createTag(let at): "tag\(at)"
+        case .stash: "stash"
+        case .addRemote: "remote"
+        case .editRemote(let r): "remote\(r.name)"
+        case .publish: "publish"
+        case .pullRequest: "pr"
+        }
+    }
+}
+
+/// State and actions for one open repository.
+@MainActor
+final class RepoModel: ObservableObject, Identifiable {
+    let git: GitRepository
+    let account: AccountModel
+    nonisolated let id: String
+    var name: String { git.root.lastPathComponent }
+
+    // Snapshot of the repository
+    @Published private(set) var commits: [Commit] = []
+    @Published private(set) var rows: [GraphRow] = []
+    @Published private(set) var refs: [Ref] = []
+    @Published private(set) var status = WorkingStatus()
+    @Published private(set) var stashes: [Stash] = []
+    @Published private(set) var remotes: [Remote] = []
+    @Published private(set) var operation: OngoingOperation?
+    @Published private(set) var pullRequests: [PullRequest] = []
+    @Published private(set) var loaded = false
+    /// Bumped whenever the graph needs redrawing.
+    @Published private(set) var graphVersion = 0
+    private(set) var refsBySha: [String: [Ref]] = [:]
+
+    // What the user is looking at
+    @Published var selection: Selection? { didSet { if selection != oldValue { selectionChanged() } } }
+    @Published private(set) var detail: CommitDetail?
+    @Published var center = CenterMode.graph { didSet { if center != oldValue { loadCenter() } } }
+    @Published private(set) var diff: FileDiff?
+    @Published var selectedLines = Set<Int>()
+    @Published private(set) var fileHistory: [Commit] = []
+    @Published private(set) var blame: [BlameLine] = []
+    @Published var conflict: ConflictFile?
+    @Published var search = "" { didSet { if search != oldValue { updateMatches() } } }
+    @Published private(set) var matches: [String]?
+    @Published var revealed: String?
+
+    // Commit form
+    @Published var message = ""
+    @Published var amend = false { didSet { if amend != oldValue { amendChanged() } } }
+
+    // Feedback
+    @Published private(set) var busy: String?
+    @Published private(set) var progress: String?
+    @Published private(set) var notice: String?
+    @Published var confirmation: Confirmation?
+    @Published var sheet: RepoSheet?
+
+    private var limit = 3000
+    private var logKey = ""
+    private var gitDirectory: URL?
+    private var watcher: FileWatcher?
+    private var refreshing = false, refreshAgain = false
+    private var centerTask: Task<Void, Never>?, detailTask: Task<Void, Never>?, noticeTask: Task<Void, Never>?
+    private var fetchLoop: Task<Void, Never>?
+
+    init(git: GitRepository, account: AccountModel) {
+        self.git = git
+        self.account = account
+        id = git.root.path
+    }
+    deinit { fetchLoop?.cancel() }
+
+    var headBranch: Ref? { refs.first { $0.isHead } }
+    var localBranches: [Ref] { refs.filter { $0.kind == .local } }
+    var hasWorkingCopyRow: Bool { rows.count > commits.count }
+    var slug: GitHubSlug? {
+        let ordered = remotes.filter { $0.name == "origin" } + remotes.filter { $0.name != "origin" }
+        return ordered.lazy.compactMap { GitHubSlug(remoteURL: $0.url) }.first
+    }
+    var defaultRemote: String? { remotes.first { $0.name == "origin" }?.name ?? remotes.first?.name }
+    var canLoadMore: Bool { commits.count >= limit - stashes.count * 3 }
+
+    // MARK: Loading
+
+    func start() async {
+        await refresh()
+        selection = status.isClean ? commits.first.map { .commit($0.sha) } : .workingCopy
+        gitDirectory = try? await git.gitDirectory()
+        var paths = [git.root.path]
+        // A linked worktree keeps its git data outside the folder being watched.
+        if let dir = gitDirectory, !dir.path.hasPrefix(git.root.path) { paths.append(dir.path) }
+        watcher = FileWatcher(paths: paths) { [weak self] in
+            Task { @MainActor in await self?.refresh() }
+        }
+        await loadGitHubData()
+        fetchLoop = Task { [weak self] in
+            while !Task.isCancelled {
+                let minutes = UserDefaults.standard.object(forKey: "autoFetchMinutes") as? Int ?? 5
+                try? await Task.sleep(for: .seconds(max(minutes, 1) * 60))
+                guard let self, !Task.isCancelled else { return }
+                if minutes > 0, self.busy == nil, !self.remotes.isEmpty { await self.quietFetch() }
+            }
+        }
+    }
+
+    func loadGitHubData() async {
+        guard let slug, account.isSignedIn, let api = await account.api() else { pullRequests = []; return }
+        pullRequests = (try? await api.pullRequests(slug)) ?? []
+        if let avatars = try? await api.avatars(slug) { AvatarStore.shared.add(avatars) }
+    }
+
+    /// Refreshes never overlap; a request made during one runs right after it.
+    func refresh() async {
+        if refreshing { refreshAgain = true; return }
+        refreshing = true
+        repeat {
+            refreshAgain = false
+            await reload()
+        } while refreshAgain
+        refreshing = false
+    }
+
+    private func reload() async {
+        do {
+            async let newRefs = git.refs()
+            async let newStatus = git.status()
+            async let newStashes = git.stashes()
+            async let newRemotes = git.remotes()
+            let (refs, status, stashes, remotes) = try await (newRefs, newStatus, newStashes, newRemotes)
+            if gitDirectory == nil { gitDirectory = try await git.gitDirectory() }
+
+            // Saving a file changes the status but not history, so skip re-reading the log.
+            let key = refs.map { "\($0.fullName)\($0.sha)" }.joined() + (status.headSha ?? "") + stashes.map(\.sha).joined() + "\(limit)"
+            let historyChanged = key != logKey
+            let newCommits = historyChanged ? try await git.log(limit: limit, stashes: stashes) : commits
+            let showWorkingCopy = !status.isClean
+            if historyChanged || showWorkingCopy != hasWorkingCopyRow {
+                let head = status.headSha
+                rows = await Task.detached {
+                    GraphLayout.rows(for: newCommits, workingCopyParent: head, includeWorkingCopy: showWorkingCopy)
+                }.value
+            }
+            if historyChanged || refs != self.refs || status != self.status { graphVersion += 1 }
+            logKey = key
+            commits = newCommits
+            self.refs = refs
+            refsBySha = Dictionary(grouping: refs, by: \.sha)
+            self.status = status
+            self.stashes = stashes
+            self.remotes = remotes
+            operation = gitDirectory.flatMap(GitRepository.ongoingOperation)
+            loaded = true
+            if historyChanged { updateMatches() }
+            fixSelection()
+            refreshCenter()
+        } catch {
+            loaded = true
+            show(error: error, title: "Couldn't read this repository")
+        }
+    }
+
+    func loadMore() {
+        guard canLoadMore, !refreshing else { return }
+        limit *= 2
+        Task { await refresh() }
+    }
+
+    private func fixSelection() {
+        switch selection {
+        case .workingCopy where status.isClean:
+            selection = (status.headSha ?? commits.first?.sha).map { .commit($0) }
+        case .commit(let sha) where !commits.contains { $0.sha == sha } && detail?.sha != sha:
+            selection = commits.first.map { .commit($0.sha) }
+        case nil: selection = status.isClean ? commits.first.map { .commit($0.sha) } : .workingCopy
+        default: break
+        }
+    }
+
+    private func selectionChanged() {
+        detailTask?.cancel()
+        if case .diff = center { center = .graph }
+        if case .conflict = center { center = .graph }
+        guard case .commit(let sha) = selection else { detail = nil; return }
+        detailTask = Task {
+            do {
+                let detail = try await git.detail(of: sha)
+                if !Task.isCancelled { self.detail = detail }
+            } catch { if !Task.isCancelled { show(error: error, title: "Couldn't read that commit") } }
+        }
+    }
+
+    func reveal(_ sha: String) {
+        center = .graph
+        guard commits.contains(where: { $0.sha == sha }) else {
+            selection = .commit(sha)
+            flash("That commit is older than the loaded history")
+            return
+        }
+        selection = .commit(sha)
+        revealed = sha
+    }
+
+    // MARK: Centre pane
+
+    private func loadCenter() {
+        selectedLines = []
+        diff = nil
+        conflict = nil
+        reloadCenter()
+    }
+
+    private func reloadCenter() {
+        centerTask?.cancel()
+        let mode = center
+        centerTask = Task {
+            do {
+                switch mode {
+                case .graph: break
+                case .diff(let target):
+                    let new: FileDiff
+                    switch target.source {
+                    case .commit(let sha): new = try await git.diff(commit: sha, file: target.file)
+                    case .staged: new = try await git.diff(workingFile: target.file, staged: true)
+                    case .unstaged: new = try await git.diff(workingFile: target.file, staged: false)
+                    }
+                    guard !Task.isCancelled, center == mode else { return }
+                    if new != diff { selectedLines = []; diff = new }
+                case .conflict(let path):
+                    let text = try String(contentsOf: git.root.appendingPathComponent(path), encoding: .utf8)
+                    guard !Task.isCancelled, center == mode else { return }
+                    conflict = ConflictFile(text)
+                case .history(let path):
+                    fileHistory = []
+                    let new = try await git.history(of: path)
+                    if !Task.isCancelled { fileHistory = new }
+                case .blame(let path, let sha):
+                    blame = []
+                    let new = try await git.blame(path, at: sha)
+                    if !Task.isCancelled { blame = new }
+                }
+            } catch {
+                guard !Task.isCancelled, center == mode else { return }
+                center = .graph
+                show(error: error, title: "Couldn't open that file")
+            }
+        }
+    }
+
+    /// Keeps an open working-tree diff in step with the files on disk.
+    private func refreshCenter() {
+        switch center {
+        case .diff(var target) where target.source == .staged || target.source == .unstaged:
+            let list = target.source == .staged ? status.staged : status.unstaged
+            guard let current = list.first(where: { $0.path == target.file.path }) else { center = .graph; return }
+            if current != target.file {
+                target.file = current
+                center = .diff(target)
+            } else { reloadCenter() }
+        case .conflict(let path):
+            if !status.conflicted.contains(where: { $0.path == path }) { center = .graph }
+        default: break
+        }
+    }
+
+    // MARK: Search
+
+    private func updateMatches() {
+        let text = search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !text.isEmpty else { matches = nil; graphVersion += 1; return }
+        matches = commits.filter {
+            $0.subject.lowercased().contains(text) || $0.author.lowercased().contains(text)
+                || $0.email.lowercased().contains(text) || $0.sha.hasPrefix(text)
+                || (refsBySha[$0.sha]?.contains { $0.name.lowercased().contains(text) } ?? false)
+        }.map(\.sha)
+        graphVersion += 1
+    }
+
+    func nextMatch(backwards: Bool = false) {
+        guard let matches, !matches.isEmpty else { return }
+        var index = backwards ? matches.count - 1 : 0
+        if case .commit(let sha) = selection, let current = matches.firstIndex(of: sha) {
+            index = (current + (backwards ? matches.count - 1 : 1)) % matches.count
+        }
+        reveal(matches[index])
+    }
+
+    // MARK: Running actions
+
+    func flash(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        noticeTask = Task {
+            try? await Task.sleep(for: .seconds(4))
+            if !Task.isCancelled { notice = nil }
+        }
+    }
+
+    func show(error: Error, title: String) {
+        guard !(error is CancellationError) else { return }
+        confirmation = Confirmation(title: title, message: String(error.localizedDescription.prefix(1500)), choices: [])
+    }
+
+    /// Runs one change at a time, refreshes, and reports the outcome.
+    func perform(_ label: String, done: String? = nil, failure: String? = nil,
+                 onError: ((Error) -> Bool)? = nil, _ work: @escaping () async throws -> Void) {
+        guard busy == nil else { flash("Still working on: \(busy!)"); return }
+        busy = label
+        Task {
+            var caught: Error?
+            do { try await work() } catch { caught = error }
+            progress = nil
+            await refresh()
+            busy = nil
+            guard let caught else { if let done { flash(done) }; return }
+            if onError?(caught) == true { return }
+            if operation != nil, !status.conflicted.isEmpty {
+                // Not a failure: git stopped so the user can resolve conflicts.
+                selection = .workingCopy
+                flash("Resolve the conflicts to continue")
+            } else {
+                show(error: caught, title: failure ?? "\(label) didn't work")
+            }
+        }
+    }
+
+    private var progressHandler: GitRepository.Progress {
+        { [weak self] chunk in
+            let last = chunk.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).last.map(String.init)
+            Task { @MainActor in if let self, self.busy != nil { self.progress = last } }
+        }
+    }
+
+    func confirm(_ title: String, _ message: String, button: String, action: @escaping () -> Void) {
+        confirmation = Confirmation(title: title, message: message,
+                                    choices: [.init(title: button, destructive: true, action: action)])
+    }
+
+    // MARK: Files
+
+    func stage(_ files: [FileChange]) { perform("Staging") { [git] in try await git.stage(files.map(\.path)) } }
+    func stageAll() { perform("Staging") { [git] in try await git.stageAll() } }
+    func unstage(_ files: [FileChange]) { perform("Unstaging") { [git] in try await git.unstage(files) } }
+
+    func discard(_ files: [FileChange]) {
+        let untracked = files.filter { $0.kind == .untracked }.count
+        let what = files.count == 1 ? "“\(files[0].name)”" : "\(files.count) files"
+        var message = ""
+        if files.count > untracked { message = "Unstaged edits will be lost. This can't be undone." }
+        if untracked > 0 { message += (message.isEmpty ? "" : " ") + "New files will be moved to the Trash." }
+        confirm("Discard changes in \(what)?", message, button: "Discard") { [self] in
+            perform("Discarding") { [git] in try await git.discard(files) }
+        }
+    }
+
+    func applyLines(_ action: GitRepository.LineAction, _ lines: Set<Int>) {
+        guard case .diff(let target) = center, let diff else { return }
+        let work = { [self] in
+            perform(action == .stage ? "Staging lines" : action == .unstage ? "Unstaging lines" : "Discarding lines") { [git] in
+                try await git.apply(action, lines: lines, of: diff, file: target.file)
+            }
+        }
+        if action == .discard {
+            confirm("Discard these lines?", "They'll be removed from “\(target.file.name)” on disk. This can't be undone.", button: "Discard", action: work)
+        } else { work() }
+    }
+
+    func ignore(_ pattern: String) { perform("Ignoring", done: "Added to .gitignore") { [git] in try git.ignore(pattern) } }
+
+    func resolve(_ path: String, ours: Bool) { perform("Resolving") { [git] in try await git.resolve(path, useOurs: ours) } }
+    func markResolved(_ path: String) { perform("Resolving") { [git] in try await git.stage([path]) } }
+    func saveConflict(_ path: String) {
+        guard let conflict, conflict.isResolved else { return }
+        perform("Resolving", done: "Resolved \((path as NSString).lastPathComponent)") { [git] in
+            try Data(conflict.text.utf8).write(to: git.root.appendingPathComponent(path))
+            try await git.stage([path])
+        }
+    }
+
+    // MARK: Commit
+
+    var canCommit: Bool {
+        busy == nil && status.conflicted.isEmpty && (amend || !status.staged.isEmpty || operation == .merge)
+            && !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func commit(thenPush: Bool = false) {
+        guard canCommit else { return }
+        let text = message, amending = amend
+        perform(amending ? "Amending" : "Committing", done: amending ? "Commit amended" : "Committed", failure: "Couldn't commit") { [self] in
+            try await git.commit(message: text, amend: amending)
+            message = ""
+            amend = false
+            if thenPush {
+                await refresh()
+                if let branch = headBranch, let remote = defaultRemote {
+                    try await git.push(branch, remote: remote, force: false, credential: await account.credential(), onProgress: progressHandler)
+                }
+            }
+        }
+    }
+
+    private func amendChanged() {
+        guard amend else { return }
+        if message.isEmpty { Task { message = (try? await git.lastCommitMessage()) ?? "" } }
+    }
+
+    func undoLastCommit() {
+        guard let commit = commits.first(where: { $0.sha == status.headSha }) else { return }
+        let pushed = headBranch.map { $0.upstream != nil && $0.ahead == 0 } ?? false
+        confirm("Undo “\(commit.subject)”?",
+                "The commit is removed from this branch and its changes stay staged."
+                    + (pushed ? " It has already been pushed, so you'd need a force push to remove it from the remote." : ""),
+                button: "Undo Commit") { [self] in
+            perform("Undoing commit", done: "Commit undone") { [self] in
+                let old = try await git.lastCommitMessage()
+                try await git.undoLastCommit()
+                if message.isEmpty { message = old }
+                selection = .workingCopy
+            }
+        }
+    }
+
+    // MARK: Branches
+
+    func checkout(_ ref: Ref) {
+        perform("Checking out \(ref.name)", done: "On \(ref.name)", failure: "Couldn't check out \(ref.name)", onError: { [self] error in
+            guard error.localizedDescription.contains("would be overwritten by checkout") else { return false }
+            confirmation = Confirmation(
+                title: "Your uncommitted changes conflict with \(ref.name)",
+                message: "Stash them to switch now. You can restore them later from Stashes.",
+                choices: [.init(title: "Stash and Switch") { [self] in
+                    perform("Checking out \(ref.name)", done: "On \(ref.name). Your changes are in Stashes.") { [git] in
+                        try await git.stashPush(message: "Before switching to \(ref.name)", includeUntracked: true)
+                        try await git.checkout(ref)
+                    }
+                }])
+            return true
+        }) { [git] in try await git.checkout(ref) }
+    }
+    func checkout(detached sha: String) {
+        perform("Checking out", failure: "Couldn't check out that commit") { [git] in try await git.checkoutDetached(sha) }
+    }
+    func createBranch(_ name: String, at sha: String?, checkout: Bool) {
+        perform("Creating \(name)", done: "Created \(name)") { [git] in try await git.createBranch(name, at: sha, checkout: checkout) }
+    }
+    func rename(_ ref: Ref, to name: String) { perform("Renaming", done: "Renamed to \(name)") { [git] in try await git.renameBranch(ref.name, to: name) } }
+
+    func delete(_ ref: Ref) {
+        switch ref.kind {
+        case .local:
+            confirm("Delete branch “\(ref.name)”?", "The remote copy, if there is one, stays.", button: "Delete") { [self] in
+                perform("Deleting \(ref.name)", done: "Deleted \(ref.name)", onError: { [self] error in
+                    guard error.localizedDescription.contains("not fully merged") else { return false }
+                    confirm("“\(ref.name)” has commits that aren't merged", "Deleting it can lose that work.", button: "Delete Anyway") { [self] in
+                        perform("Deleting \(ref.name)", done: "Deleted \(ref.name)") { [git] in try await git.deleteBranch(ref.name, force: true) }
+                    }
+                    return true
+                }) { [git] in try await git.deleteBranch(ref.name, force: false) }
+            }
+        case .remote:
+            guard let remote = remote(of: ref) else { return }
+            confirm("Delete “\(ref.name)” from \(remote)?", "This removes the branch for everyone who uses the remote.", button: "Delete from Remote") { [self] in
+                perform("Deleting \(ref.name)", done: "Deleted \(ref.name)") { [self] in
+                    try await git.deleteRemoteBranch(ref, remote: remote, credential: await account.credential())
+                }
+            }
+        case .tag:
+            confirm("Delete tag “\(ref.name)”?", "It's removed from this computer only.", button: "Delete") { [self] in
+                perform("Deleting \(ref.name)", done: "Deleted \(ref.name)") { [git] in try await git.deleteTag(ref.name) }
+            }
+        }
+    }
+
+    func remote(of ref: Ref) -> String? {
+        remotes.map(\.name).filter { ref.name.hasPrefix($0 + "/") }.max { $0.count < $1.count }
+    }
+
+    func createTag(_ name: String, at sha: String, message: String) {
+        perform("Tagging", done: "Tagged \(name)") { [git] in try await git.createTag(name, at: sha, message: message) }
+    }
+    func pushTag(_ ref: Ref) {
+        guard let remote = defaultRemote else { sheet = .addRemote; return }
+        perform("Pushing \(ref.name)", done: "Pushed \(ref.name)") { [self] in
+            try await git.pushTag(ref.name, remote: remote, credential: await account.credential())
+        }
+    }
+
+    func merge(_ name: String) { perform("Merging \(name)", done: "Merged \(name)") { [git] in try await git.merge(name) } }
+    func rebase(onto name: String) { perform("Rebasing onto \(name)", done: "Rebased onto \(name)") { [git] in try await git.rebase(onto: name) } }
+    func merge(_ source: Ref, into target: Ref, noFastForward: Bool = false) {
+        perform("Merging \(source.name) into \(target.name)", done: "Merged \(source.name) into \(target.name)") { [git] in
+            try await git.merge(source, into: target, noFastForward: noFastForward)
+        }
+    }
+    func fastForward(_ target: Ref, to source: Ref) {
+        perform("Fast-forwarding \(target.name)", done: "\(target.name) is now at \(source.name)") { [git] in try await git.fastForward(target, to: source) }
+    }
+    func rebase(_ source: Ref, onto target: Ref) {
+        perform("Rebasing \(source.name) onto \(target.name)", done: "Rebased \(source.name) onto \(target.name)") { [git] in
+            try await git.rebase(source, onto: target)
+        }
+    }
+    func cherryPick(_ commit: Commit) { perform("Cherry-picking", done: "Cherry-picked \(commit.shortSha)") { [git] in try await git.cherryPick(commit) } }
+    func revert(_ commit: Commit) { perform("Reverting", done: "Reverted \(commit.shortSha)") { [git] in try await git.revert(commit) } }
+
+    func reset(to commit: Commit, mode: ResetMode) {
+        let run = { [self] in
+            perform("Resetting", done: "Reset to \(commit.shortSha)") { [git] in try await git.reset(to: commit.sha, mode: mode) }
+        }
+        guard mode == .hard else { run(); return }
+        confirm("Hard reset to \(commit.shortSha)?",
+                "Uncommitted changes will be lost, and later commits leave \(status.branch ?? "this branch").", button: "Reset", action: run)
+    }
+
+    func continueOperation() {
+        guard let operation else { return }
+        perform("Continuing \(operation.rawValue)", done: "Done") { [git] in try await git.continueOperation(operation) }
+    }
+    func skipOperation() {
+        guard let operation else { return }
+        perform("Skipping") { [git] in try await git.skipOperation(operation) }
+    }
+    func abortOperation() {
+        guard let operation else { return }
+        confirm("Abort the \(operation.rawValue)?", "The branch goes back to how it was, and any conflict fixes are lost.", button: "Abort") { [self] in
+            perform("Aborting", done: "Aborted") { [git] in try await git.abortOperation(operation) }
+        }
+    }
+
+    // MARK: Stashes
+
+    func stash(message: String, includeUntracked: Bool) {
+        perform("Stashing", done: "Changes stashed") { [git] in try await git.stashPush(message: message, includeUntracked: includeUntracked) }
+    }
+    func pop(_ stash: Stash) { perform("Popping stash", done: "Stash restored") { [git] in try await git.stashPop(stash) } }
+    func apply(_ stash: Stash) { perform("Applying stash", done: "Stash applied") { [git] in try await git.stashApply(stash) } }
+    func drop(_ stash: Stash) {
+        confirm("Delete this stash?", "“\(stash.message)” will be lost.", button: "Delete") { [self] in
+            perform("Deleting stash", done: "Stash deleted") { [git] in try await git.stashDrop(stash) }
+        }
+    }
+
+    // MARK: Remotes
+
+    private func quietFetch() async {
+        try? await git.fetch(credential: await account.credential())
+        await refresh()
+    }
+
+    func fetch() {
+        guard !remotes.isEmpty else { sheet = .publish; return }
+        perform("Fetching", done: "Up to date with remotes") { [self] in
+            try await git.fetch(credential: await account.credential(), onProgress: progressHandler)
+            await loadGitHubData()
+        }
+    }
+
+    func pull(_ mode: PullMode? = nil) {
+        let mode = mode ?? PullMode(rawValue: UserDefaults.standard.string(forKey: "pullMode") ?? "") ?? .fastForward
+        guard !remotes.isEmpty else { sheet = .publish; return }
+        guard headBranch?.upstream != nil else { flash("This branch isn't on a remote yet. Push it first."); return }
+        perform("Pulling", done: "Pulled", onError: { [self] error in
+            guard mode == .fastForward, error.localizedDescription.contains("fast-forward") else { return false }
+            confirmation = Confirmation(
+                title: "You and the remote both have new commits",
+                message: "Choose how to combine them.",
+                choices: [.init(title: "Merge") { [self] in pull(.merge) }, .init(title: "Rebase") { [self] in pull(.rebase) }])
+            return true
+        }) { [self] in
+            try await git.pull(mode, credential: await account.credential(), onProgress: progressHandler)
+        }
+    }
+
+    func push(_ branch: Ref? = nil, force: Bool = false) {
+        guard let branch = branch ?? headBranch else { flash("Check out a branch to push"); return }
+        guard let remote = defaultRemote else { sheet = .publish; return }
+        perform(force ? "Force pushing \(branch.name)" : "Pushing \(branch.name)", done: "Pushed \(branch.name)", onError: { [self] error in
+            guard !force, error.localizedDescription.contains("[rejected]") else { return false }
+            confirmation = Confirmation(
+                title: "The remote has commits you don't have",
+                message: "Pull to combine them with yours. Force pushing replaces the remote branch with your version.",
+                choices: (branch.isHead ? [.init(title: "Pull") { [self] in pull() }] : [])
+                    + [.init(title: "Force Push…", destructive: true) { [self] in confirmForcePush(branch) }])
+            return true
+        }) { [self] in
+            try await git.push(branch, remote: remote, force: force, credential: await account.credential(), onProgress: progressHandler)
+        }
+    }
+
+    func confirmForcePush(_ branch: Ref) {
+        // Give the previous alert a moment to close before presenting the next one.
+        Task {
+            try? await Task.sleep(for: .milliseconds(250))
+            confirm("Force push “\(branch.name)”?",
+                    "Commits that exist only on the remote branch will be removed from it. If someone pushed since your last fetch, git will refuse.",
+                    button: "Force Push") { [self] in push(branch, force: true) }
+        }
+    }
+
+    func addRemote(_ name: String, url: String) { perform("Adding \(name)", done: "Added \(name)") { [git] in try await git.addRemote(name, url: url) } }
+    func setURL(_ url: String, for remote: Remote) { perform("Updating \(remote.name)", done: "Updated \(remote.name)") { [git] in try await git.setRemoteURL(remote.name, url: url) } }
+    func remove(_ remote: Remote) {
+        confirm("Remove remote “\(remote.name)”?", "Only this computer's link to it is removed. Nothing is deleted on the server.", button: "Remove") { [self] in
+            perform("Removing \(remote.name)", done: "Removed \(remote.name)") { [git] in try await git.removeRemote(remote.name) }
+        }
+    }
+
+    func publish(name: String, description: String, isPrivate: Bool) {
+        perform("Publishing to GitHub", done: "Published to GitHub") { [self] in
+            guard let api = await account.api() else { throw GitHubError(status: 401, message: "Sign in to GitHub first.") }
+            let repo = try await api.createRepository(name: name, description: description, isPrivate: isPrivate)
+            try await git.addRemote("origin", url: repo.clone_url)
+            if let branch = headBranch {
+                try await git.push(branch, remote: "origin", force: false, credential: await account.credential(), onProgress: progressHandler)
+            }
+        }
+    }
+
+    func createPullRequest(title: String, body: String, head: Ref?, base: String, draft: Bool) {
+        perform("Creating pull request", done: "Pull request created") { [self] in
+            guard let slug, let api = await account.api(), let branch = head ?? headBranch, let remote = defaultRemote else {
+                throw GitHubError(status: 0, message: "Sign in and check out a branch first.")
+            }
+            if branch.upstream == nil || branch.ahead > 0 || branch.upstreamGone {
+                try await git.push(branch, remote: remote, force: false, credential: await account.credential(), onProgress: progressHandler)
+            }
+            let pr = try await api.createPullRequest(slug, title: title, body: body, head: branch.name, base: base, draft: draft)
+            await loadGitHubData()
+            open(pr.html_url)
+        }
+    }
+
+    func open(_ link: String) {
+        if let url = URL(string: link), url.scheme == "https" { NSWorkspace.shared.open(url) }
+    }
+}
