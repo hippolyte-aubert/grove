@@ -2,12 +2,18 @@
 
 A native Mac Git client with a GitKraken-style commit graph and GitHub sign-in. It runs the `git` already on your Mac, so your hooks, config, SSH keys and LFS keep working.
 
-## Run it
+## Install
+
+Download the zip from the [latest release](https://github.com/hippolyte-aubert/grove/releases/latest), unzip it and move Grove to Applications. It runs on Apple silicon and Intel Macs with macOS 14 or later, and needs `git`, which comes with Apple's Command Line Tools (`xcode-select --install`).
+
+Grove isn't notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Or build it yourself, which avoids the warning.
+
+## Build it
 
     scripts/build-app.sh
     open dist/Grove.app
 
-You need macOS 14 or later and Apple's Command Line Tools. Full Xcode isn't required, and there are no third-party dependencies.
+You need Apple's Command Line Tools. Full Xcode isn't required, and there are no third-party dependencies.
 
 ## What it does
 
@@ -72,8 +78,7 @@ It works on the folder it starts in, and agents can name other repositories. To 
 - `Sources/grove-mcp`: the MCP server. `Toolbox.swift` has the tools, `Server.swift` the protocol.
 - `scripts/test.sh`: runs the tests against real temporary repositories.
 - `scripts/ui-check.sh`: plays clicks and keys through the real window and saves snapshots. Steps are described in `UICheck.swift`.
-
-The build is signed for this Mac only. Sharing it with others needs an Apple Developer ID and notarization.
+- `scripts/release.sh VERSION`: builds the zip for a GitHub release.
 
 ## License
 
