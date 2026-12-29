@@ -1,47 +1,6 @@
 import Foundation
 import Security
 
-public struct GitHubUser: Codable, Hashable, Sendable {
-    public let login: String
-    public let name: String?
-    public let avatar_url: String
-}
-
-public struct GitHubRepo: Codable, Identifiable, Hashable, Sendable {
-    public let id: Int
-    public let full_name: String
-    public let name: String
-    public let description: String?
-    public let `private`: Bool
-    public let clone_url: String
-    public let html_url: String
-    public let default_branch: String?
-}
-
-public struct PullRequest: Codable, Identifiable, Hashable, Sendable {
-    public struct Branch: Codable, Hashable, Sendable { public let ref: String; public let sha: String }
-    public struct User: Codable, Hashable, Sendable { public let login: String }
-    public let id: Int
-    public let number: Int
-    public let title: String
-    public let html_url: String
-    public let draft: Bool?
-    public let user: User
-    public let head: Branch
-    public let base: Branch
-}
-
-public struct GitHubError: LocalizedError, Sendable {
-    public let status: Int
-    public let message: String
-    public var errorDescription: String? { message }
-
-    public init(status: Int, message: String) {
-        self.status = status
-        self.message = message
-    }
-}
-
 /// `owner/name` extracted from an HTTPS or SSH remote URL.
 public struct GitHubSlug: Hashable, Sendable {
     public let owner: String
@@ -91,21 +50,21 @@ public struct GitHubAPI: Sendable {
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    static func error(status: Int, data: Data) -> GitHubError {
+    static func error(status: Int, data: Data) -> ServiceError {
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         var message = json?["message"] as? String ?? "GitHub returned status \(status)."
         let details = (json?["errors"] as? [[String: Any]] ?? []).compactMap { $0["message"] as? String }
         if !details.isEmpty { message += "\n" + details.joined(separator: "\n") }
         if status == 401 { message = "GitHub rejected the sign-in. Sign in again in Settings." }
-        return GitHubError(status: status, message: message)
+        return ServiceError(status: status, message: message)
     }
 
-    public func user() async throws -> GitHubUser { try await request("GET", "/user") }
+    public func user() async throws -> RemoteUser { try await request("GET", "/user") }
 
-    public func repositories() async throws -> [GitHubRepo] {
-        var all: [GitHubRepo] = []
+    public func repositories() async throws -> [RemoteRepo] {
+        var all: [RemoteRepo] = []
         for page in 1...5 {
-            let batch: [GitHubRepo] = try await request("GET", "/user/repos",
+            let batch: [RemoteRepo] = try await request("GET", "/user/repos",
                 query: ["per_page": "100", "sort": "pushed", "page": "\(page)"])
             all += batch
             if batch.count < 100 { break }
@@ -113,7 +72,7 @@ public struct GitHubAPI: Sendable {
         return all
     }
 
-    public func createRepository(name: String, description: String, isPrivate: Bool) async throws -> GitHubRepo {
+    public func createRepository(name: String, description: String, isPrivate: Bool) async throws -> RemoteRepo {
         try await request("POST", "/user/repos", body: ["name": name, "description": description, "private": isPrivate])
     }
 
@@ -181,7 +140,7 @@ public struct GitHubDeviceFlow: Sendable {
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else {
-            throw GitHubError(status: status, message: status == 404
+            throw ServiceError(status: status, message: status == 404
                 ? "GitHub doesn't recognise that client ID." : "GitHub returned status \(status).")
         }
         return data
@@ -191,7 +150,7 @@ public struct GitHubDeviceFlow: Sendable {
         let data = try await post("https://github.com/login/device/code", ["client_id": clientID, "scope": Self.scopes])
         if let code = try? JSONDecoder().decode(Code.self, from: data) { return code }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        throw GitHubError(status: 200, message: json?["error"] as? String == "device_flow_disabled"
+        throw ServiceError(status: 200, message: json?["error"] as? String == "device_flow_disabled"
             ? "Turn on “Enable Device Flow” in your OAuth app's settings on GitHub."
             : json?["error_description"] as? String ?? "GitHub didn't return a sign-in code.")
     }
@@ -212,11 +171,11 @@ public struct GitHubDeviceFlow: Sendable {
             switch reply.error {
             case "authorization_pending": continue
             case "slow_down": interval = reply.interval ?? interval + 5
-            case "access_denied": throw GitHubError(status: 200, message: "Sign-in was cancelled on GitHub.")
-            default: throw GitHubError(status: 200, message: reply.error_description ?? "The sign-in code expired. Try again.")
+            case "access_denied": throw ServiceError(status: 200, message: "Sign-in was cancelled on GitHub.")
+            default: throw ServiceError(status: 200, message: reply.error_description ?? "The sign-in code expired. Try again.")
             }
         }
-        throw GitHubError(status: 200, message: "The sign-in code expired. Try again.")
+        throw ServiceError(status: 200, message: "The sign-in code expired. Try again.")
     }
 }
 
@@ -235,7 +194,7 @@ public enum GitHubCLI {
 
     /// Browser sign-in through `gh`. Reports the one-time code; returns once GitHub approves.
     public static func login(environment: [String: String] = [:], onCode: @escaping @Sendable (String) -> Void) async throws {
-        guard let path else { throw GitHubError(status: 0, message: "The GitHub CLI isn't installed.") }
+        guard let path else { throw ServiceError(status: 0, message: "The GitHub CLI isn't installed.") }
         // `true` as browser: the app opens the page itself, once the code is on screen.
         var env = environment
         env["GH_BROWSER"] = "true"
@@ -246,7 +205,7 @@ public enum GitHubCLI {
             }
         try Task.checkCancellation()
         guard result.status == 0 else {
-            throw GitHubError(status: Int(result.status), message: result.err.trimmingCharacters(in: .whitespacesAndNewlines))
+            throw ServiceError(status: Int(result.status), message: result.err.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }
 
@@ -258,28 +217,28 @@ public enum GitHubCLI {
 // MARK: - Keychain
 
 public enum Keychain {
-    private static func query(_ service: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: "github.com"]
+    private static func query(_ service: String, _ account: String) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: account]
     }
 
-    public static func read(service: String) -> String? {
-        var q = query(service)
+    public static func read(service: String, account: String = "github.com") -> String? {
+        var q = query(service, account)
         q[kSecReturnData] = true
         var item: CFTypeRef?
         guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess, let data = item as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
-    public static func write(_ value: String, service: String) throws {
-        SecItemDelete(query(service) as CFDictionary)
-        var q = query(service)
+    public static func write(_ value: String, service: String, account: String = "github.com") throws {
+        SecItemDelete(query(service, account) as CFDictionary)
+        var q = query(service, account)
         q[kSecValueData] = Data(value.utf8)
         let status = SecItemAdd(q as CFDictionary, nil)
         guard status == errSecSuccess else {
             let text = SecCopyErrorMessageString(status, nil) as String? ?? "code \(status)"
-            throw GitHubError(status: Int(status), message: "Couldn't save the token to your keychain: \(text)")
+            throw ServiceError(status: Int(status), message: "Couldn't save the token to your keychain: \(text)")
         }
     }
 
-    public static func delete(service: String) { SecItemDelete(query(service) as CFDictionary) }
+    public static func delete(service: String, account: String = "github.com") { SecItemDelete(query(service, account) as CFDictionary) }
 }

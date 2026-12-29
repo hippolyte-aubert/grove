@@ -43,6 +43,7 @@ struct RepoSheetView: View {
     @State private var text = ""
     @State private var flag = true
     @State private var draft = false
+    @State private var publishHost = Host.github
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
     /// Spaces aren't allowed in branch names; dashes are what people mean.
@@ -111,11 +112,12 @@ struct RepoSheetView: View {
                 Field(label: "URL", text: $text)
             }
         case .publish:
-            if account.isSignedIn {
-                SheetFrame(title: "Publish to GitHub", button: "Create Repository and Push", enabled: !trimmed.isEmpty) {
-                    model.publish(name: refName, description: text, isPrivate: flag)
+            if let host = account.hosts.contains(publishHost) ? publishHost : account.hosts.first {
+                SheetFrame(title: "Publish to \(host.name)", button: "Create Repository and Push", enabled: !trimmed.isEmpty) {
+                    model.publish(to: host, name: refName, description: text, isPrivate: flag)
                 } content: {
-                    Text("This repository has no remote yet. Grove will create one under \(account.user?.login ?? "your account") and push the current branch.")
+                    if account.hosts.count > 1 { HostPicker(title: "Publish to", hosts: account.hosts, host: Binding(get: { host }, set: { publishHost = $0 })) }
+                    Text("This repository has no remote yet. Grove will create one under \(account.user(on: host)?.login ?? "your account") and push the current branch.")
                         .foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
                     Field(label: "Repository name", text: $name)
                     Field(label: "Description (optional)", text: $text)
@@ -124,9 +126,9 @@ struct RepoSheetView: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 14) {
-                    Text("This repository has no remote yet. Sign in to publish it to GitHub, or add another remote.")
+                    Text("This repository has no remote yet. Sign in to publish it to GitHub or GitLab, or add another remote.")
                         .fixedSize(horizontal: false, vertical: true)
-                    SignInView(account: account)
+                    SignInChoice(account: account)
                     HStack {
                         Button("Add Remote…") { switchSheet(.addRemote) }
                         Spacer()
@@ -138,8 +140,9 @@ struct RepoSheetView: View {
         case .history: UndoHistoryView(model: model)
         case .createWorktree(let branch, let sha): NewWorktreeView(model: model, branch: branch, sha: sha)
         case .pullRequest:
-            SheetFrame(title: "New Pull Request", button: "Create Pull Request",
-                       enabled: account.isSignedIn && !trimmed.isEmpty && !baseBranches.isEmpty && pullRequestHead != nil) {
+            let noun = model.project?.request ?? "Pull Request"
+            SheetFrame(title: "New \(noun)", button: "Create \(noun)",
+                       enabled: model.isProjectSignedIn && !trimmed.isEmpty && !baseBranches.isEmpty && pullRequestHead != nil) {
                 model.createPullRequest(title: trimmed, body: text, head: pullRequestHead, base: base, draft: draft)
             } content: {
                 HStack {
@@ -147,7 +150,12 @@ struct RepoSheetView: View {
                     Image(systemName: "arrow.right")
                     Picker("Into", selection: $base) { ForEach(baseBranches, id: \.self) { Text($0) } }.labelsHidden()
                 }
-                if !account.isSignedIn { Text("Sign in to GitHub in Settings first.").foregroundStyle(Theme.warning) }
+                if let project = model.project {
+                    if !model.isProjectSignedIn { Text("Sign in to \(project.host.name) in Settings first.").foregroundStyle(Theme.warning) }
+                } else {
+                    Text("This repository's remote isn't on GitHub or GitLab. If it's on your own GitLab server, sign in to that server in Settings first.")
+                        .foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
+                }
                 Field(label: "Title", text: $name)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Description").font(.system(size: 12, weight: .medium))
@@ -190,7 +198,7 @@ struct SignInView: View {
         .font(.system(size: 12)).textFieldStyle(.roundedBorder)
     }
 
-    private func signedIn(_ user: GitHubUser) -> some View {
+    private func signedIn(_ user: RemoteUser) -> some View {
         HStack(spacing: 10) {
             AsyncImage(url: URL(string: user.avatar_url)) { $0.resizable() } placeholder: { Theme.border }.frame(width: 36, height: 36).clipShape(Circle())
             VStack(alignment: .leading) {
@@ -247,6 +255,146 @@ struct SignInView: View {
     }
 }
 
+struct HostPicker: View {
+    let title: String
+    let hosts: [Host]
+    @Binding var host: Host
+    var body: some View { Picker(title, selection: $host) { ForEach(hosts) { Text($0.name).tag($0) } }.fixedSize() }
+}
+
+/// Sign-in for GitHub or GitLab, where either will do.
+struct SignInChoice: View {
+    @ObservedObject var account: AccountModel
+    @State private var gitlab = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Service", selection: $gitlab) { Text("GitHub").tag(false); Text("GitLab").tag(true) }.pickerStyle(.segmented).labelsHidden()
+            if gitlab { GitLabSignInView(gitlab: account.gitlab) } else { SignInView(account: account) }
+        }
+    }
+}
+
+/// Accounts on gitlab.com and self-hosted servers, and the form to add one.
+struct GitLabSignInView: View {
+    @ObservedObject var gitlab: GitLabAccounts
+    @State private var address = "gitlab.com"
+    @State private var clientID = ""
+    @State private var groupID = ""
+    @State private var token = ""
+    @State private var adding = false
+    @State private var showSetup = false
+    @State private var showToken = false
+
+    private var server: GitLabServer? { GitLabServer(address) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(gitlab.accounts) { row($0) }
+            if let server = gitlab.signingIn {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("Finish signing in to \(server.name) in your browser…").fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Cancel") { gitlab.cancelSignIn() }
+                }
+            } else if gitlab.accounts.isEmpty || adding { form }
+            else { Button("Add a GitLab Server…") { address = ""; clientID = ""; groupID = ""; adding = true } }
+            if let error = gitlab.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.removed).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 12)).textFieldStyle(.roundedBorder)
+        .onAppear { fillClientID() }
+        .onChange(of: server) { fillClientID() }
+        .onChange(of: gitlab.accounts) { adding = false; token = "" }
+    }
+
+    private func fillClientID() {
+        guard let server else { return }
+        clientID = gitlab.clientID(for: server)
+        if !server.isGitLabCom { groupID = "" }
+    }
+
+    private func row(_ account: GitLabAccount) -> some View {
+        HStack(spacing: 10) {
+            AsyncImage(url: URL(string: account.user.avatar_url)) { $0.resizable() } placeholder: {
+                Image(systemName: "person.crop.circle").resizable().foregroundStyle(Theme.secondary)
+            }.frame(width: 36, height: 36).clipShape(Circle())
+            VStack(alignment: .leading) {
+                Text(account.user.name ?? account.user.login).fontWeight(.semibold)
+                Text("@\(account.user.login) on \(account.server.name)").foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.middle)
+                if account.ended { Text("Your sign-in has ended.").foregroundStyle(Theme.warning) }
+            }
+            Spacer()
+            if account.ended {
+                Button("Sign In Again") {
+                    if let id = account.clientID { gitlab.signIn(to: account.server, clientID: id, groupID: account.groupID) }
+                    else { address = account.server.name; adding = true; showToken = true }
+                }.disabled(gitlab.signingIn != nil)
+            }
+            Button(account.ended ? "Remove" : "Sign Out") { gitlab.signOut(of: account.server) }
+        }
+    }
+
+    @ViewBuilder private var form: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Server").fontWeight(.medium)
+            TextField("Server", text: $address, prompt: Text("gitlab.example.com")).labelsHidden()
+            if server == nil, !address.trimmingCharacters(in: .whitespaces).isEmpty {
+                Text("Enter an address like gitlab.example.com. It has to use HTTPS.").foregroundStyle(Theme.warning)
+            }
+        }
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Application ID").fontWeight(.medium)
+            TextField("Application ID", text: $clientID, prompt: Text("From your administrator, or make your own below")).labelsHidden()
+        }
+        if server?.isGitLabCom == true {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Group ID for single sign-on (optional)").fontWeight(.medium)
+                TextField("Group ID", text: $groupID, prompt: Text("1234567")).labelsHidden()
+                Text("Only if your group on gitlab.com uses its own single sign-on. The ID is in the ⋮ menu on the group's page.")
+                    .foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        Button {
+            if let server { gitlab.signIn(to: server, clientID: clientID.trimmingCharacters(in: .whitespaces), groupID: groupID.filter(\.isNumber)) }
+        } label: { Label("Sign in with GitLab", systemImage: "person.badge.key.fill").frame(maxWidth: .infinity) }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            .disabled(server == nil || clientID.trimmingCharacters(in: .whitespaces).isEmpty)
+        Text("Opens GitLab in your browser, where you sign in as usual, with your company's single sign-on if it has one.")
+            .foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        DisclosureGroup("Get an application ID", isExpanded: $showSetup) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Add an application on GitLab. An administrator can add one for everybody on the server. Use these settings:")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Text("Redirect URI:")
+                    Text(GitLabSignIn.redirectURI).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
+                    Button("Copy") { copyToClipboard(GitLabSignIn.redirectURI) }.controlSize(.small)
+                }
+                Text("Confidential: off")
+                Text("Scopes: \(GitLabSignIn.scopes.joined(separator: " and "))")
+                if let server { Link("Open Applications on \(server.name)", destination: server.page("/-/user_settings/applications")).foregroundStyle(.link) }
+            }
+            .foregroundStyle(Theme.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+        }
+        DisclosureGroup("Use a personal access token", isExpanded: $showToken) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    SecureField("Token", text: $token).labelsHidden()
+                    Button("Sign In") { if let server { gitlab.signIn(to: server, token: token) }; token = "" }.disabled(token.isEmpty || server == nil)
+                }
+                Text("Needs the api and write_repository scopes. It's stored in your keychain.").foregroundStyle(Theme.secondary)
+                if let server {
+                    Link("Create a token on \(server.name)", destination: server.page("/-/user_settings/personal_access_tokens?name=Grove&scopes=api,write_repository"))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+        }
+        if adding { Button("Cancel") { adding = false; gitlab.error = nil } }
+    }
+}
+
 // MARK: - Clone
 
 struct CloneView: View {
@@ -254,8 +402,12 @@ struct CloneView: View {
     @ObservedObject var account: AccountModel
     @State private var url = ""
     @State private var search = ""
+    @State private var host = Host.github
+    /// Why the list couldn't be loaded.
+    @State private var problem: String?
     @State private var folder = URL(fileURLWithPath: UserDefaults.standard.string(forKey: "cloneFolder") ?? NSHomeDirectory())
 
+    private var shown: Host? { account.hosts.contains(host) ? host : account.hosts.first }
     private var name: String {
         let last = url.split(whereSeparator: { $0 == "/" || $0 == ":" }).last.map(String.init) ?? ""
         return last.hasSuffix(".git") ? String(last.dropLast(4)) : last
@@ -265,20 +417,27 @@ struct CloneView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Clone a Repository").font(.system(size: 15, weight: .semibold))
             Field(label: "URL", prompt: "https://github.com/owner/project.git", text: $url)
-            if account.isSignedIn {
-                TextField("Search your repositories", text: $search)
-                List(account.repositories.filter { search.isEmpty || $0.full_name.localizedCaseInsensitiveContains(search) },
-                     selection: Binding(get: { account.repositories.first { $0.clone_url == url }?.id },
-                                        set: { id in if let r = account.repositories.first(where: { $0.id == id }) { url = r.clone_url } })) { repo in
+            if let shown {
+                HStack {
+                    if account.hosts.count > 1 { HostPicker(title: "From", hosts: account.hosts, host: Binding(get: { shown }, set: { host = $0 })) }
+                    TextField("Search your repositories", text: $search)
+                }
+                let repositories = account.repositories[shown] ?? []
+                List(repositories.filter { search.isEmpty || $0.full_name.localizedCaseInsensitiveContains(search) }, id: \.clone_url,
+                     selection: Binding(get: { repositories.first { $0.clone_url == url }?.clone_url }, set: { if let link = $0 { url = link } })) { repo in
                     HStack {
                         Image(systemName: repo.private ? "lock" : "book.closed").foregroundStyle(Theme.secondary).frame(width: 16)
                         Text(repo.full_name)
                         Text(repo.description ?? "").foregroundStyle(Theme.secondary).lineLimit(1)
-                    }.tag(repo.id)
+                    }
                 }
                 .frame(height: 230)
-                .overlay { if account.loadingRepositories, account.repositories.isEmpty { ProgressView() } }
-            } else { SignInView(account: account) }
+                .overlay { if account.loadingRepositories, repositories.isEmpty { ProgressView() } }
+                if let problem {
+                    Label("Couldn't load your repositories. \(problem)", systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Theme.warning).fixedSize(horizontal: false, vertical: true)
+                }
+            } else { SignInChoice(account: account) }
             HStack {
                 Text("Into").fontWeight(.medium)
                 Text(folder.appendingPathComponent(name).path).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.head)
@@ -296,8 +455,11 @@ struct CloneView: View {
             }
         }
         .textFieldStyle(.roundedBorder).font(.system(size: 12)).padding(20).frame(width: 560)
-        .task(id: account.user) { if account.isSignedIn { await account.loadRepositories() } }
-        .alert("Couldn't clone", isPresented: Binding(get: { app.error != nil }, set: { if !$0 { app.error = nil } })) { Button("OK") {} } message: { Text(app.error ?? "") }
+        .task(id: shown) { problem = nil; if let shown { problem = await account.loadRepositories(on: shown) } }
+        .alert("Couldn't clone", isPresented: Binding(get: { app.error != nil }, set: { if !$0 { app.error = nil } })) {
+            if let page = app.signOnPage { Button("Open Sign-In Page") { NSWorkspace.shared.open(page) } }
+            Button("OK") {}
+        } message: { Text(app.error ?? "") }
     }
 }
 
@@ -316,6 +478,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section("GitHub") { SignInView(account: account) }
+            Section("GitLab") { GitLabSignInView(gitlab: account.gitlab) }
             Section("Commit author") {
                 TextField("Name", text: $name)
                 TextField("Email", text: $email)

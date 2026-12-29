@@ -42,7 +42,11 @@ struct FileCommands: View {
         Button("Clone Repository…") { app.showClone = true }.keyboardShortcut("n", modifiers: [.command, .shift])
         Button("Create Repository…") { app.createPanel() }.keyboardShortcut("n")
         Divider()
-        Button("Close Tab") { if let tab = app.active { app.close(tab) } }.keyboardShortcut("w")
+        Button("Close Tab") {
+            // ⌘W in the Settings window closes that window, not a repository behind it.
+            if let window = NSApp.keyWindow, window.identifier?.rawValue.contains("Settings") == true { window.performClose(nil) }
+            else if let tab = app.active { app.close(tab) }
+        }.keyboardShortcut("w")
     }
 }
 
@@ -62,7 +66,7 @@ struct RepositoryCommands: View {
             Button("Undo Last Commit…") { app.active?.undoLastCommit() }
             Button("Undo History…") { app.active?.sheet = .history }.keyboardShortcut("z", modifiers: [.command, .option])
             Button("Interactive Rebase…") { app.active?.planRebaseFromSelection() }.keyboardShortcut("r", modifiers: [.command, .option])
-            Button("New Pull Request…") { app.active?.sheet = .pullRequest() }
+            Button("New \(app.active?.project?.request ?? "Pull Request")…") { app.active?.sheet = .pullRequest() }
             Divider()
             Button("Show in Finder") { if let r = app.active { NSWorkspace.shared.open(r.git.root) } }
             Button("Open in Terminal") {
@@ -112,10 +116,12 @@ struct RootView: View {
             WindowDragArea()
             SettingsLink {
                 HStack(spacing: 6) {
-                    if let user = account.user {
-                        AsyncImage(url: URL(string: user.avatar_url)) { $0.resizable() } placeholder: { Theme.border }.frame(width: 20, height: 20).clipShape(Circle())
+                    if let user = account.hosts.first.flatMap(account.user(on:)) {
+                        AsyncImage(url: URL(string: user.avatar_url)) { $0.resizable() } placeholder: {
+                            Image(systemName: "person.crop.circle").resizable().foregroundStyle(Theme.secondary)
+                        }.frame(width: 20, height: 20).clipShape(Circle())
                         Text(user.login)
-                    } else { Image(systemName: "person.crop.circle"); Text("Sign in to GitHub") }
+                    } else { Image(systemName: "person.crop.circle"); Text("Sign in") }
                 }.contentShape(Rectangle())
             }
             .buttonStyle(.plain).padding(.trailing, 14).help("Account and settings")
@@ -166,10 +172,11 @@ struct StartView: View {
                 Text("Grove").font(.system(size: 30, weight: .bold))
                 Text("Open a repository to see its history.").foregroundStyle(Theme.secondary).padding(.bottom, 10)
                 action("Open", "folder", "A repository on this Mac") { app.openPanel() }
-                action("Clone", "square.and.arrow.down.on.square", "From GitHub or any URL") { app.showClone = true }
+                action("Clone", "square.and.arrow.down.on.square", "From GitHub, GitLab or any URL") { app.showClone = true }
                 action("Create", "plus.rectangle.on.folder", "Start a new repository") { app.createPanel() }
                 Divider().padding(.vertical, 10)
                 SignInView(account: account)
+                SettingsLink { Text(account.gitlab.accounts.isEmpty ? "Sign in to GitLab…" : "GitLab Accounts…") }.padding(.top, 4)
             }
             .frame(width: 320)
             VStack(alignment: .leading, spacing: 6) {

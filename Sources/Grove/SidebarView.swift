@@ -25,7 +25,7 @@ struct SidebarView: View {
                     }
                     worktrees
                     remotes
-                    if account.isSignedIn, model.slug != nil { pullRequests }
+                    if let project = model.project, model.isProjectSignedIn { pullRequests(project) }
                     let tags = model.refs.filter { $0.kind == .tag && shown($0.name) }
                     section("Tags", "tag", count: tags.count) {
                         if let sha = model.status.headSha { model.sheet = .createTag(at: sha) }
@@ -101,13 +101,14 @@ struct SidebarView: View {
     private var remotes: some View {
         section("Remote", "cloud", count: model.remotes.count) { model.sheet = .addRemote } content: {
             ForEach(model.remotes) { remote in
-                SidebarRow(icon: GitHubSlug(remoteURL: remote.url) != nil ? "cat" : "server.rack", title: remote.name, bold: true) {}
+                let project = HostedProject(remoteURL: remote.url, servers: account.servers)
+                SidebarRow(icon: project?.service == "GitHub" ? "cat" : "server.rack", title: remote.name, bold: true) {}
                     .help(remote.url)
                     .contextMenu {
                         Button("Fetch") { model.fetch() }
                         Button("Edit URL…") { model.sheet = .editRemote(remote) }
                         Button("Copy URL") { copyToClipboard(remote.url) }
-                        if let slug = GitHubSlug(remoteURL: remote.url) { Button("View on GitHub") { model.open(slug.webURL.absoluteString) } }
+                        if let project { Button("View on \(project.service)") { model.open(project.webURL.absoluteString) } }
                         Divider()
                         Button("Remove…", role: .destructive) { model.remove(remote) }
                     }
@@ -118,16 +119,16 @@ struct SidebarView: View {
         }
     }
 
-    private var pullRequests: some View {
+    private func pullRequests(_ project: HostedProject) -> some View {
         let list = model.pullRequests.filter { shown($0.title) }
-        return section("Pull Requests", "arrow.triangle.pull", count: list.count) { model.sheet = .pullRequest() } content: {
+        return section(project.request + "s", "arrow.triangle.pull", count: list.count) { model.sheet = .pullRequest() } content: {
             ForEach(list) { pr in
-                SidebarRow(icon: pr.draft == true ? "pencil.circle" : "arrow.triangle.pull", title: "#\(pr.number) \(pr.title)") {
+                SidebarRow(icon: pr.draft == true ? "pencil.circle" : "arrow.triangle.pull", title: "\(project.mark)\(pr.number) \(pr.title)") {
                     if model.commits.contains(where: { $0.sha == pr.head.sha }) { model.reveal(pr.head.sha) } else { model.open(pr.html_url) }
                 }
                 .help("\(pr.head.ref) → \(pr.base.ref), by \(pr.user.login)")
                 .contextMenu {
-                    Button("Open on GitHub") { model.open(pr.html_url) }
+                    Button("Open on \(project.service)") { model.open(pr.html_url) }
                     if let ref = model.refs.first(where: { $0.kind == .remote && $0.sha == pr.head.sha && $0.name.hasSuffix("/" + pr.head.ref) }) {
                         Button("Check Out \(pr.head.ref)") { model.checkout(ref) }
                     }

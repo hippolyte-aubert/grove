@@ -1,26 +1,31 @@
 import Foundation
 
-/// Credentials handed to git for GitHub remotes during network commands only.
+/// A sign-in handed to git for one server's remotes, during network commands only.
 public struct GitCredential: Sendable {
-    public let host: String
+    /// Scheme, host and port, like `https://gitlab.example.com:8443`.
+    public let origin: String
+    public let username: String
     public let token: String
-    public init(host: String = "github.com", token: String) {
-        self.host = host
+    public init(origin: String = "https://github.com", username: String = "x-access-token", token: String) {
+        self.origin = origin
+        self.username = username
         self.token = token
     }
 
-    /// Environment that installs a one-shot credential helper. The token stays out
-    /// of argv, git config and the remote URL, and is scoped to a single host.
-    var environment: [String: String] {
-        let key = "credential.https://\(host).helper"
-        return [
-            "GIT_CONFIG_COUNT": "2",
-            "GIT_CONFIG_KEY_0": key, "GIT_CONFIG_VALUE_0": "",  // drop inherited helpers
-            "GIT_CONFIG_KEY_1": key,
-            "GIT_CONFIG_VALUE_1":
-                "!f() { test \"$1\" = get && printf 'username=x-access-token\\npassword=%s\\n' \"$GROVE_GIT_TOKEN\"; }; f",
-            "GROVE_GIT_TOKEN": token,
-        ]
+    /// Environment that installs one-shot credential helpers. The tokens stay out of
+    /// argv, git config and the remote URL, and each is scoped to a single server.
+    static func environment(_ credentials: [GitCredential]) -> [String: String] {
+        guard !credentials.isEmpty else { return [:] }
+        var env = ["GIT_CONFIG_COUNT": "\(credentials.count * 2)"]
+        for (i, credential) in credentials.enumerated() {
+            for n in [2 * i, 2 * i + 1] { env["GIT_CONFIG_KEY_\(n)"] = "credential.\(credential.origin).helper" }
+            env["GIT_CONFIG_VALUE_\(2 * i)"] = ""  // drop inherited helpers
+            env["GIT_CONFIG_VALUE_\(2 * i + 1)"] =
+                "!f() { test \"$1\" = get && printf 'username=%s\\npassword=%s\\n' \"$GROVE_GIT_USER_\(i)\" \"$GROVE_GIT_TOKEN_\(i)\"; }; f"
+            env["GROVE_GIT_USER_\(i)"] = credential.username
+            env["GROVE_GIT_TOKEN_\(i)"] = credential.token
+        }
+        return env
     }
 }
 
@@ -41,7 +46,7 @@ public struct GitRepository: Sendable {
 
     @discardableResult
     public static func git(
-        _ args: [String], in directory: URL?, credential: GitCredential? = nil, stdin: Data? = nil,
+        _ args: [String], in directory: URL?, credentials: [GitCredential] = [], stdin: Data? = nil,
         environment: [String: String] = [:], accept: Set<Int32> = [0], onProgress: Progress? = nil
     ) async throws -> CommandResult {
         var env = [
@@ -52,7 +57,7 @@ public struct GitRepository: Sendable {
         // File names containing * or : are just names. Limited to commands we pass paths
         // to: git's own scripts (stash, merge, hooks) rely on pathspec magic internally.
         if let command = args.first, pathCommands.contains(command) { env["GIT_LITERAL_PATHSPECS"] = "1" }
-        if let credential { env.merge(credential.environment) { $1 } }
+        env.merge(GitCredential.environment(credentials)) { $1 }
         env.merge(environment) { $1 }
         let result = try await ProcessRunner.run(
             gitPath, args, in: directory, environment: env, stdin: stdin, onProgress: onProgress)
@@ -103,10 +108,10 @@ public struct GitRepository: Sendable {
         return GitRepository(root: url)
     }
 
-    public static func clone(_ source: String, to destination: URL, credential: GitCredential? = nil,
+    public static func clone(_ source: String, to destination: URL, credentials: [GitCredential] = [],
                              onProgress: Progress? = nil) async throws -> GitRepository {
         try await git(["clone", "--progress", "--recurse-submodules", "--", source, destination.path],
-                      in: nil, credential: credential, onProgress: onProgress)
+                      in: nil, credentials: credentials, onProgress: onProgress)
         return GitRepository(root: destination)
     }
 
@@ -479,25 +484,25 @@ public struct GitRepository: Sendable {
 
     // MARK: Remotes
 
-    private func network(_ args: [String], _ credential: GitCredential?, _ onProgress: Progress?) async throws {
-        try await Self.git(args, in: root, credential: credential, onProgress: onProgress)
+    private func network(_ args: [String], _ credentials: [GitCredential], _ onProgress: Progress?) async throws {
+        try await Self.git(args, in: root, credentials: credentials, onProgress: onProgress)
     }
 
-    public func fetch(credential: GitCredential?, onProgress: Progress? = nil) async throws {
-        try await network(["fetch", "--all", "--prune", "--progress"], credential, onProgress)
+    public func fetch(credentials: [GitCredential], onProgress: Progress? = nil) async throws {
+        try await network(["fetch", "--all", "--prune", "--progress"], credentials, onProgress)
     }
 
-    public func pull(_ mode: PullMode, credential: GitCredential?, onProgress: Progress? = nil) async throws {
+    public func pull(_ mode: PullMode, credentials: [GitCredential], onProgress: Progress? = nil) async throws {
         let flags = switch mode {
         case .fastForward: ["--ff-only"]
         case .merge: ["--no-rebase", "--ff", "--no-edit"]
         case .rebase: ["--rebase"]
         }
-        try await network(["pull", "--progress"] + flags, credential, onProgress)
+        try await network(["pull", "--progress"] + flags, credentials, onProgress)
     }
 
     /// Pushes a branch to its upstream, or publishes it to `remote` and starts tracking.
-    public func push(_ branch: Ref, remote: String, force: Bool, credential: GitCredential?, onProgress: Progress? = nil) async throws {
+    public func push(_ branch: Ref, remote: String, force: Bool, credentials: [GitCredential], onProgress: Progress? = nil) async throws {
         var remote = remote, target = "refs/heads/\(branch.name)"
         if let upstream = branch.upstreamName, !branch.upstreamGone,
            let match = try await remotes().filter({ upstream.hasPrefix($0.name + "/") }).max(by: { $0.name.count < $1.name.count }) {
@@ -505,13 +510,13 @@ public struct GitRepository: Sendable {
             target = "refs/heads/" + upstream.dropFirst(match.name.count + 1)
         }
         try await network(["push", "--progress", "--set-upstream"] + (force ? ["--force-with-lease"] : [])
-            + ["--", remote, "\(branch.fullName):\(target)"], credential, onProgress)
+            + ["--", remote, "\(branch.fullName):\(target)"], credentials, onProgress)
     }
-    public func pushTag(_ name: String, remote: String, credential: GitCredential?) async throws {
-        try await network(["push", "--", remote, "refs/tags/\(name)"], credential, nil)
+    public func pushTag(_ name: String, remote: String, credentials: [GitCredential]) async throws {
+        try await network(["push", "--", remote, "refs/tags/\(name)"], credentials, nil)
     }
-    public func deleteRemoteBranch(_ ref: Ref, remote: String, credential: GitCredential?) async throws {
-        try await network(["push", "--delete", "--", remote, "refs/heads/" + ref.name.dropFirst(remote.count + 1)], credential, nil)
+    public func deleteRemoteBranch(_ ref: Ref, remote: String, credentials: [GitCredential]) async throws {
+        try await network(["push", "--delete", "--", remote, "refs/heads/" + ref.name.dropFirst(remote.count + 1)], credentials, nil)
     }
     public func addRemote(_ name: String, url: String) async throws { try await run("remote", "add", "--", name, url) }
     public func removeRemote(_ name: String) async throws { try await run("remote", "remove", "--", name) }

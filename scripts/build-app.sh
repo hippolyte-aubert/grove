@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds dist/Grove.app. Usage: scripts/build-app.sh [debug|release]
-# Set GROVE_GITHUB_CLIENT_ID to bake in an OAuth app client ID for browser sign-in.
+# Set GROVE_GITHUB_CLIENT_ID, or GROVE_GITLAB_CLIENT_ID for gitlab.com, to bake in the app used for browser sign-in.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/sdk.sh
@@ -37,9 +37,11 @@ cat > "$PLIST" <<P
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 P
 [ -n "${GROVE_GITHUB_CLIENT_ID:-}" ] && plutil -insert GroveGitHubClientID -string "$GROVE_GITHUB_CLIENT_ID" "$PLIST"
+[ -n "${GROVE_GITLAB_CLIENT_ID:-}" ] && plutil -insert GroveGitLabClientID -string "$GROVE_GITLAB_CLIENT_ID" "$PLIST"
 codesign --force --sign - "$APP/Contents/MacOS/grove-mcp"
 codesign --force --sign - "$APP"
 echo "Built $APP"

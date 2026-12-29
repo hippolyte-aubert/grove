@@ -1,5 +1,19 @@
 import AppKit
+import Combine
 import GroveCore
+
+/// A service people can be signed in to.
+enum Host: Hashable, Identifiable {
+    case github
+    case gitlab(GitLabServer)
+    var id: Self { self }
+    var name: String {
+        switch self {
+        case .github: "GitHub"
+        case .gitlab(let server): server.isGitLabCom ? "GitLab.com" : server.name
+        }
+    }
+}
 
 @MainActor
 final class AccountModel: ObservableObject {
@@ -9,18 +23,32 @@ final class AccountModel: ObservableObject {
         case waiting(code: String, url: URL)
     }
 
-    @Published private(set) var user: GitHubUser?
+    @Published private(set) var user: RemoteUser?
     @Published private(set) var phase = Phase.idle
     @Published var error: String?
-    @Published private(set) var repositories: [GitHubRepo] = []
+    @Published private(set) var repositories: [Host: [RemoteRepo]] = [:]
     @Published private(set) var loadingRepositories = false
+    let gitlab = GitLabAccounts()
+    private var gitlabChanges: AnyCancellable?
 
     static let service = "app.grove.github"
     private let defaults = UserDefaults.standard
     private var cachedCLIToken: (value: String, date: Date)?
     private var signInTask: Task<Void, Never>?
 
-    var isSignedIn: Bool { user != nil }
+    init() { gitlabChanges = gitlab.objectWillChange.sink { [weak self] in self?.objectWillChange.send() } }
+
+    /// Where the user is signed in, GitHub first.
+    var hosts: [Host] { (user == nil ? [] : [.github]) + gitlab.accounts.filter { !$0.ended }.map { .gitlab($0.server) } }
+    func user(on host: Host) -> RemoteUser? {
+        switch host {
+        case .github: user
+        case .gitlab(let server): gitlab.account(on: server)?.user
+        }
+    }
+    /// GitLab servers whose addresses Grove recognises in remotes.
+    var servers: [GitLabServer] { [.gitlabCom] + gitlab.accounts.map(\.server).filter { !$0.isGitLabCom } }
+
     var hasCLI: Bool { GitHubCLI.path != nil }
     private(set) var method: Method {
         get { Method(rawValue: defaults.string(forKey: "githubMethod") ?? "") ?? .none }
@@ -34,9 +62,10 @@ final class AccountModel: ObservableObject {
     }
 
     func restore() async {
+        await gitlab.restore()
         guard method != .none else { return }
         do { user = try await api()?.user() }
-        catch let error as GitHubError where error.status == 401 { self.error = error.message }
+        catch let error as ServiceError where error.status == 401 { self.error = error.message }
         catch {}  // offline: stay quiet and keep the saved method
     }
 
@@ -51,8 +80,35 @@ final class AccountModel: ObservableObject {
             return token
         }
     }
-    func credential() async -> GitCredential? { await token().map { GitCredential(token: $0) } }
-    func api() async -> GitHubAPI? { await token().map { GitHubAPI(token: $0) } }
+    /// Groups on GitLab can require a recent single sign-on in the browser. Git then says where.
+    func signOnPage(in error: Error) -> URL? { servers.lazy.compactMap { $0.signOnPage(in: error.localizedDescription) }.first }
+
+    /// Plain words for errors about signing in, or the error's own.
+    func explain(_ error: Error) -> String {
+        let text = error.localizedDescription
+        guard let server = serverNeedingSignIn(in: text) else { return text }
+        return "\(server) asked for a sign-in, and Grove has none that works there. Sign in to it in Settings, then try again.\n\n\(text)"
+    }
+
+    private func api() async -> GitHubAPI? { await token().map { GitHubAPI(token: $0) } }
+
+    func api(for host: Host) async -> HostingAPI? {
+        switch host {
+        case .github: await api().map { .github($0) }
+        case .gitlab(let server): await gitlab.api(for: server).map { .gitlab($0) }
+        }
+    }
+
+    /// Sign-ins for git to use with these remotes. Only the servers involved are asked for a fresh token.
+    func credentials(for remotes: [String]) async -> [GitCredential] {
+        var list = await token().map { [GitCredential(token: $0)] } ?? []
+        for account in gitlab.accounts where remotes.contains(where: { URL(string: $0).map(account.server.owns(ignoringUser:)) == true }) {
+            // Two servers under one address would get in each other's way. The first one wins.
+            guard !list.contains(where: { $0.origin == account.server.origin }), let token = await gitlab.token(for: account.server) else { continue }
+            list.append(GitCredential(origin: account.server.origin, username: "oauth2", token: token))
+        }
+        return list
+    }
 
     // MARK: Signing in
 
@@ -84,7 +140,7 @@ final class AccountModel: ObservableObject {
                 }
             }
             guard let token = await GitHubCLI.token() else {
-                throw GitHubError(status: 0, message: "The GitHub CLI didn't return a token.")
+                throw ServiceError(status: 0, message: "The GitHub CLI didn't return a token.")
             }
             let user = try await GitHubAPI(token: token).user()
             try Task.checkCancellation()
@@ -100,7 +156,7 @@ final class AccountModel: ObservableObject {
             let flow = GitHubDeviceFlow(clientID: id)
             let code = try await flow.start()
             guard let url = URL(string: code.verification_uri), url.scheme == "https", url.host == "github.com" else {
-                throw GitHubError(status: 0, message: "GitHub returned an unexpected sign-in address.")
+                throw ServiceError(status: 0, message: "GitHub returned an unexpected sign-in address.")
             }
             phase = .waiting(code: code.user_code, url: url)
             try await store(try await flow.waitForToken(code))
@@ -125,14 +181,28 @@ final class AccountModel: ObservableObject {
         method = .none
         cachedCLIToken = nil
         user = nil
-        repositories = []
+        repositories[.github] = nil
     }
 
-    func loadRepositories() async {
-        guard !loadingRepositories, let api = await api() else { return }
+    /// Returns what went wrong, if anything.
+    func loadRepositories(on host: Host) async -> String? {
         loadingRepositories = true
         defer { loadingRepositories = false }
-        do { repositories = try await api.repositories() } catch { self.error = error.localizedDescription }
+        guard let api = await api(for: host) else { return "Couldn't reach \(host.name)." }
+        do { repositories[host] = try await api.repositories() } catch {
+            if case .gitlab(let server) = host { gitlab.note(error, from: server) }
+            return error is CancellationError || Task.isCancelled ? nil : error.localizedDescription
+        }
+        return nil
+    }
+}
+
+extension HostedProject {
+    var host: Host {
+        switch self {
+        case .github: .github
+        case .gitlab(let project): .gitlab(project.server)
+        }
     }
 }
 

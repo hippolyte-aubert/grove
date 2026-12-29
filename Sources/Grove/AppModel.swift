@@ -11,6 +11,8 @@ final class AppModel: ObservableObject {
     @Published var activeID: String? { didSet { save(); active?.updateWorktreeStatus() } }
     @Published private(set) var recents: [String]
     @Published var error: String?
+    /// Set with `error` when signing in again in the browser is what's needed.
+    @Published private(set) var signOnPage: URL?
     @Published var showClone = false
     @Published private(set) var cloning: String?
     private var cloneTask: Task<Void, Never>?
@@ -44,7 +46,7 @@ final class AppModel: ObservableObject {
         restoring = false
         save()
         await account.restore()
-        for tab in tabs { await tab.loadGitHubData() }
+        for tab in tabs { await tab.loadHostedData() }
     }
 
     private func save() {
@@ -115,7 +117,7 @@ final class AppModel: ObservableObject {
         cloneTask = Task {
             do {
                 let repo = try await GitRepository.clone(source, to: folder.appendingPathComponent(name),
-                                                         credential: await account.credential()) { chunk in
+                                                         credentials: await account.credentials(for: [source])) { chunk in
                     let line = chunk.split(whereSeparator: { $0 == "\r" || $0 == "\n" }).last.map(String.init)
                     Task { @MainActor in if self.cloning != nil, let line { self.cloning = line } }
                 }
@@ -124,7 +126,9 @@ final class AppModel: ObservableObject {
                 await openRepository(repo.root)
             } catch {
                 cloning = nil
-                if !Task.isCancelled { self.error = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                signOnPage = account.signOnPage(in: error)
+                self.error = signOnPage == nil ? account.explain(error) : "Your single sign-on has ended. Sign in again in your browser, then clone once more."
             }
         }
     }

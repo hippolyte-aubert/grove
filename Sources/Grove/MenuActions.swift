@@ -74,7 +74,7 @@ extension RepoModel {
             if ref.upstream != nil { list.append(MenuAction(title: "Force Push…", destructive: true) { self.confirmForcePush(ref) }) }
             if ref.isHead {
                 list.append(MenuAction(title: "Pull") { self.pull() })
-                if slug != nil { list.append(MenuAction(title: "New Pull Request…") { self.sheet = .pullRequest() }) }
+                if let project { list.append(MenuAction(title: "New \(project.request)…") { self.sheet = .pullRequest() }) }
             }
             list += [.divider, MenuAction(title: "Rename…") { self.sheet = .renameBranch(ref) },
                      MenuAction(title: "Delete…", destructive: true, enabled: !ref.isHead && elsewhere == nil) { self.delete(ref) }]
@@ -114,11 +114,11 @@ extension RepoModel {
         if canMoveSource, !sourceIsBehind, operation == nil {
             list.append(MenuAction(title: "Interactive Rebase \(source.name) onto \(target.name)…") { self.planRebase(source, onto: target) })
         }
-        if source.kind == .local, !sourceIsBehind, slug != nil, account.isSignedIn, let remote = defaultRemote {
+        if source.kind == .local, !sourceIsBehind, let project, isProjectSignedIn, let remote = defaultRemote {
             let remoteName = target.kind == .remote ? target.name : target.upstreamName
             if let remoteName, remoteName.hasPrefix(remote + "/"), remoteName != source.upstreamName {
                 let base = String(remoteName.dropFirst(remote.count + 1))
-                list += [.divider, MenuAction(title: "New Pull Request from \(source.name) to \(base)…") { self.sheet = .pullRequest(head: source, base: base) }]
+                list += [.divider, MenuAction(title: "New \(project.request) from \(source.name) to \(base)…") { self.sheet = .pullRequest(head: source, base: base) }]
             }
         }
         return list
@@ -160,8 +160,8 @@ extension RepoModel {
         if commit.sha == status.headSha {
             list.insert(MenuAction(title: "Undo Commit…") { self.undoLastCommit() }, at: list.count - 3)
         }
-        if let slug {
-            list.append(MenuAction(title: "View on GitHub") { self.open(slug.webURL.absoluteString + "/commit/\(commit.sha)") })
+        if let project {
+            list.append(MenuAction(title: "View on \(project.service)") { self.open(project.page(forCommit: commit.sha)) })
         }
         return list
     }

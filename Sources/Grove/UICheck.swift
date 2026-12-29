@@ -1,11 +1,12 @@
 #if DEBUG
 import AppKit
+import GroveCore
 
 /// Development aid: `Grove --ui-check steps.txt outdir /repo…` plays mouse and keyboard
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
-///     click X Y | dclick X Y | type TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
-///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | wait SECONDS | shot NAME | dark | light
+///     click X Y | dclick X Y | type TEXT | fill TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
+///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | gitlab SERVER TOKEN | wait SECONDS | shot NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
 @MainActor
@@ -51,6 +52,10 @@ enum UICheck {
                 window.makeKey()
                 (window.firstResponder as? NSTextView)?.insertText(argument, replacementRange: NSRange(location: NSNotFound, length: 0))
                 await pause(0.2)
+            case "fill":  // like type, but replaces what's there
+                window.makeKey()
+                if let field = window.firstResponder as? NSTextView { field.insertText(argument, replacementRange: NSRange(location: 0, length: (field.string as NSString).length)) }
+                await pause(0.2)
             case "key":
                 let (text, code): (String, UInt16) = argument == "escape" ? ("\u{1b}", 53) : argument == "return" ? ("\r", 36) : (argument, 0)
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
@@ -73,6 +78,10 @@ enum UICheck {
                 func find(_ view: NSView) -> NSButton? { (view as? NSButton).flatMap { $0.title == argument ? $0 : nil } ?? view.subviews.lazy.compactMap(find).first }
                 if let button = window.contentView.flatMap(find) { button.performClick(nil) } else { print("no button \(argument)") }
                 await pause(1.5)
+            case "gitlab":  // sign in: SERVER TOKEN
+                let parts = argument.split(separator: " ").map(String.init)
+                if parts.count == 2, let server = GitLabServer(parts[0]) { AppModel.shared.account.gitlab.signIn(to: server, token: parts[1]) }
+                await pause(1)
             case "wait": await pause(Double(argument) ?? 1)
             case "dark": NSApp.appearance = NSAppearance(named: .darkAqua); await pause(0.4)
             case "light": NSApp.appearance = NSAppearance(named: .aqua); await pause(0.4)
@@ -119,7 +128,10 @@ enum UICheck {
                     if let view = window.contentView { mark(view) }
                     await pause(0.004)
                 }
-            case "front": NSApp.windows.first { $0.title == argument }?.orderFrontRegardless(); await pause(0.4)
+            case "front":
+                if let window = NSApp.windows.first(where: { $0.title == argument }) { window.orderFrontRegardless(); chosen = window }
+                else { print("no window \(argument), only", NSApp.windows.map { "\($0.title) \($0.identifier?.rawValue ?? "") \($0.isVisible)" }) }
+                await pause(0.4)
             case "shot":
                 guard let view = window.contentView?.superview ?? window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
                 view.cacheDisplay(in: view.bounds, to: rep)
@@ -216,8 +228,21 @@ enum UICheck {
         func resetSpringLoading() {}
     }
 
+    /// Stands in for the browser: follows the sign-in page's redirect without opening anything.
+    /// With `GROVE_REAL_BROWSER` set, the real one is used.
+    static func browse(_ page: URL) async throws -> URL? {
+        guard isRunning, ProcessInfo.processInfo.environment["GROVE_REAL_BROWSER"] == nil else { return nil }
+        final class Stop: NSObject, URLSessionTaskDelegate {
+            func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
+        }
+        let (_, response) = try await URLSession.shared.data(from: page, delegate: Stop())
+        return (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Location").flatMap(URL.init(string:))
+    }
+
+    /// Set by `front` until that window closes, because an app in the background can't rely on window order.
+    private static weak var chosen: NSWindow?
     private static var target: NSWindow? {
-        var window = NSApp.orderedWindows.first { $0.isVisible && $0.frame.width > 300 && $0.sheetParent == nil }
+        var window = chosen.flatMap { $0.isVisible ? $0 : nil } ?? NSApp.orderedWindows.first { $0.isVisible && $0.frame.width > 300 && $0.sheetParent == nil }
         while let sheet = window?.attachedSheet { window = sheet }
         return window
     }

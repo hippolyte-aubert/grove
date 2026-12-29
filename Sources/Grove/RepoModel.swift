@@ -153,10 +153,10 @@ final class RepoModel: ObservableObject, Identifiable {
 
     var headBranch: Ref? { refs.first { $0.isHead } }
     var localBranches: [Ref] { refs.filter { $0.kind == .local } }
-    var slug: GitHubSlug? {
-        let ordered = remotes.filter { $0.name == "origin" } + remotes.filter { $0.name != "origin" }
-        return ordered.lazy.compactMap { GitHubSlug(remoteURL: $0.url) }.first
-    }
+    /// This repository on GitHub or GitLab.
+    var project: HostedProject? { HostedProject(remotes: remotes, servers: account.servers) }
+    /// Whether requests to merge can be listed and created there.
+    var isProjectSignedIn: Bool { project.map { account.hosts.contains($0.host) } ?? false }
     var defaultRemote: String? { remotes.first { $0.name == "origin" }?.name ?? remotes.first?.name }
     var canLoadMore: Bool { commits.count >= limit - stashes.count * 3 }
 
@@ -173,7 +173,7 @@ final class RepoModel: ObservableObject, Identifiable {
         watcher = FileWatcher(paths: paths) { [weak self] in
             Task { @MainActor in await self?.refresh() }
         }
-        await loadGitHubData()
+        await loadHostedData()
         fetchLoop = Task { [weak self] in
             while !Task.isCancelled {
                 let minutes = UserDefaults.standard.object(forKey: "autoFetchMinutes") as? Int ?? 5
@@ -184,10 +184,13 @@ final class RepoModel: ObservableObject, Identifiable {
         }
     }
 
-    func loadGitHubData() async {
-        guard let slug, account.isSignedIn, let api = await account.api() else { pullRequests = []; return }
-        pullRequests = (try? await api.pullRequests(slug)) ?? []
-        if let avatars = try? await api.avatars(slug) { AvatarStore.shared.add(avatars) }
+    func loadHostedData() async {
+        guard let project, isProjectSignedIn, let api = await account.api(for: project.host) else { pullRequests = []; return }
+        do { pullRequests = try await api.pullRequests(project) } catch {
+            pullRequests = []
+            if case .gitlab(let server) = project.host { account.gitlab.note(error, from: server) }
+        }
+        if let avatars = try? await api.avatars(project) { AvatarStore.shared.add(avatars) }
     }
 
     /// Refreshes never overlap; a request made during one runs right after it.
@@ -476,7 +479,12 @@ final class RepoModel: ObservableObject, Identifiable {
 
     func show(error: Error, title: String) {
         guard !(error is CancellationError) else { return }
-        confirmation = Confirmation(title: title, message: String(error.localizedDescription.prefix(1500)), choices: [])
+        if let page = account.signOnPage(in: error) {
+            confirmation = Confirmation(title: "Your single sign-on has ended", message: "Sign in again in your browser, then repeat what you were doing.",
+                                        choices: [.init(title: "Open Sign-In Page") { NSWorkspace.shared.open(page) }])
+            return
+        }
+        confirmation = Confirmation(title: title, message: String(account.explain(error).prefix(1500)), choices: [])
     }
 
     /// Runs one change at a time, refreshes, and reports the outcome. Changes with a `record` are
@@ -577,7 +585,7 @@ final class RepoModel: ObservableObject, Identifiable {
             if thenPush {
                 await refresh()
                 if let branch = headBranch, let remote = defaultRemote {
-                    try await git.push(branch, remote: remote, force: false, credential: await account.credential(), onProgress: progressHandler)
+                    try await git.push(branch, remote: remote, force: false, credentials: await credentials(), onProgress: progressHandler)
                 }
             }
         }
@@ -700,7 +708,7 @@ final class RepoModel: ObservableObject, Identifiable {
             guard let remote = remote(of: ref) else { return }
             confirm("Delete “\(ref.name)” from \(remote)?", "This removes the branch for everyone who uses the remote.", button: "Delete from Remote") { [self] in
                 perform("Deleting \(ref.name)", done: "Deleted \(ref.name)") { [self] in
-                    try await git.deleteRemoteBranch(ref, remote: remote, credential: await account.credential())
+                    try await git.deleteRemoteBranch(ref, remote: remote, credentials: await credentials())
                 }
             }
         case .tag:
@@ -720,7 +728,7 @@ final class RepoModel: ObservableObject, Identifiable {
     func pushTag(_ ref: Ref) {
         guard let remote = defaultRemote else { sheet = .addRemote; return }
         perform("Pushing \(ref.name)", done: "Pushed \(ref.name)") { [self] in
-            try await git.pushTag(ref.name, remote: remote, credential: await account.credential())
+            try await git.pushTag(ref.name, remote: remote, credentials: await credentials())
         }
     }
 
@@ -832,16 +840,18 @@ final class RepoModel: ObservableObject, Identifiable {
 
     // MARK: Remotes
 
+    private func credentials() async -> [GitCredential] { await account.credentials(for: remotes.map(\.url)) }
+
     private func quietFetch() async {
-        try? await git.fetch(credential: await account.credential())
+        try? await git.fetch(credentials: await credentials())
         await refresh()
     }
 
     func fetch() {
         guard !remotes.isEmpty else { sheet = .publish; return }
         perform("Fetching", done: "Up to date with remotes") { [self] in
-            try await git.fetch(credential: await account.credential(), onProgress: progressHandler)
-            await loadGitHubData()
+            try await git.fetch(credentials: await credentials(), onProgress: progressHandler)
+            await loadHostedData()
         }
     }
 
@@ -857,7 +867,7 @@ final class RepoModel: ObservableObject, Identifiable {
                 choices: [.init(title: "Merge") { [self] in pull(.merge) }, .init(title: "Rebase") { [self] in pull(.rebase) }])
             return true
         }) { [self] in
-            try await git.pull(mode, credential: await account.credential(), onProgress: progressHandler)
+            try await git.pull(mode, credentials: await credentials(), onProgress: progressHandler)
         }
     }
 
@@ -873,7 +883,7 @@ final class RepoModel: ObservableObject, Identifiable {
                     + [.init(title: "Force Push…", destructive: true) { [self] in confirmForcePush(branch) }])
             return true
         }) { [self] in
-            try await git.push(branch, remote: remote, force: force, credential: await account.credential(), onProgress: progressHandler)
+            try await git.push(branch, remote: remote, force: force, credentials: await credentials(), onProgress: progressHandler)
         }
     }
 
@@ -895,27 +905,28 @@ final class RepoModel: ObservableObject, Identifiable {
         }
     }
 
-    func publish(name: String, description: String, isPrivate: Bool) {
-        perform("Publishing to GitHub", done: "Published to GitHub") { [self] in
-            guard let api = await account.api() else { throw GitHubError(status: 401, message: "Sign in to GitHub first.") }
+    func publish(to host: Host, name: String, description: String, isPrivate: Bool) {
+        perform("Publishing to \(host.name)", done: "Published to \(host.name)") { [self] in
+            guard let api = await account.api(for: host) else { throw ServiceError(status: 401, message: "Sign in to \(host.name) first.") }
             let repo = try await api.createRepository(name: name, description: description, isPrivate: isPrivate)
             try await git.addRemote("origin", url: repo.clone_url)
             if let branch = headBranch {
-                try await git.push(branch, remote: "origin", force: false, credential: await account.credential(), onProgress: progressHandler)
+                try await git.push(branch, remote: "origin", force: false, credentials: await account.credentials(for: [repo.clone_url]), onProgress: progressHandler)
             }
         }
     }
 
     func createPullRequest(title: String, body: String, head: Ref?, base: String, draft: Bool) {
-        perform("Creating pull request", done: "Pull request created") { [self] in
-            guard let slug, let api = await account.api(), let branch = head ?? headBranch, let remote = defaultRemote else {
-                throw GitHubError(status: 0, message: "Sign in and check out a branch first.")
+        let noun = project?.request.lowercased() ?? "pull request"
+        perform("Creating \(noun)", done: "\(noun.prefix(1).uppercased() + noun.dropFirst()) created") { [self] in
+            guard let project, let api = await account.api(for: project.host), let branch = head ?? headBranch, let remote = defaultRemote else {
+                throw ServiceError(status: 0, message: "Sign in and check out a branch first.")
             }
             if branch.upstream == nil || branch.ahead > 0 || branch.upstreamGone {
-                try await git.push(branch, remote: remote, force: false, credential: await account.credential(), onProgress: progressHandler)
+                try await git.push(branch, remote: remote, force: false, credentials: await credentials(), onProgress: progressHandler)
             }
-            let pr = try await api.createPullRequest(slug, title: title, body: body, head: branch.name, base: base, draft: draft)
-            await loadGitHubData()
+            let pr = try await api.createPullRequest(project, title: title, body: body, head: branch.name, base: base, draft: draft)
+            await loadHostedData()
             open(pr.html_url)
         }
     }

@@ -1,6 +1,6 @@
 # Grove
 
-A native Mac Git client with a GitKraken-style commit graph and GitHub sign-in. It runs the `git` already on your Mac, so your hooks, config, SSH keys and LFS keep working.
+A native Mac Git client with a GitKraken-style commit graph, and sign-in for GitHub and GitLab. It runs the `git` already on your Mac, so your hooks, config, SSH keys and LFS keep working.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/graph-light.png">
@@ -29,10 +29,11 @@ You need Apple's Command Line Tools. Full Xcode isn't required, and there are no
 - **Interactive rebase:** right-click a commit and choose **Interactive Rebase from Here** to reorder, reword, squash, fix up or drop it and the commits after it. To move a branch at the same time, drag it onto another one. Undo restores the branch afterwards. Ranges that include a merge commit aren't supported.
 - **Undo history:** a list of what you did in a folder, each with a way back: commits, merges, rebases, pulls, resets, deleted or renamed branches, tags and stashes, and discarded changes. A hard reset saves your uncommitted changes first, and undoing it brings them back. An undo can be undone too.
 - **Worktrees:** see every folder of a repository in the sidebar and graph, with its uncommitted changes, updated as people or agents work in them. Create one for a new or existing branch, open it in a tab, or compare all its work with another branch. Removing one moves its folder to the Trash, says what goes with it, and keeps the branch. Locked worktrees have to be unlocked first.
-- **Remotes:** clone, fetch, pull, push, force push (with lease), publish to GitHub, prune.
+- **Remotes:** clone, fetch, pull, push, force push (with lease), publish to GitHub or GitLab, prune.
 - **Conflicts:** pick a side for each conflict, then continue, skip or abort.
 - **Stashes, file history, blame, commit search, inline and split diffs.**
 - **GitHub:** browse and clone your repositories, see open pull requests, create new ones.
+- **GitLab:** the same with projects and merge requests, on gitlab.com and self-hosted servers, with your company's single sign-on.
 
 ## Screenshots
 
@@ -86,6 +87,20 @@ Grove refuses an undo that would overwrite uncommitted work, and says what to do
 
 The token is given to git only for fetch, pull, push and clone, only for github.com, and never on the command line or in git config.
 
+## Signing in to GitLab
+
+Open Settings and enter your server, such as `gitlab.example.com`. You can be signed in to several servers at once. There are two ways:
+
+- **In your browser:** Grove opens your GitLab's own sign-in page, so single sign-on works the way it does on the website. GitLab first needs to know about Grove, once per server. An administrator can add it for everyone, or you can add it for yourself under **Applications** in your GitLab user settings:
+  - Redirect URI: `app.grove://gitlab`
+  - Confidential: off
+  - Scopes: `api` and `write_repository`
+
+  Then paste the application ID in Grove. If your group on gitlab.com has its own single sign-on, add the group's ID too. To build in an ID for gitlab.com: `GROVE_GITLAB_CLIENT_ID=... scripts/build-app.sh`
+- **Personal access token:** with the same two scopes.
+
+Tokens are stored in your keychain, given to git only for the server they belong to, and only sent over HTTPS. The server's SSH and web addresses need the same host name for Grove to recognise SSH remotes.
+
 ## Tools for AI agents
 
 Grove includes `grove-mcp`, a server that gives AI agents its tools over [MCP](https://modelcontextprotocol.io). Grove doesn't have to be open; if it is, it shows the agent's changes as they happen.
@@ -127,7 +142,7 @@ It works on the folder it starts in, and agents can name other repositories. To 
 
 ## Code
 
-- `Sources/GroveCore`: git commands, parsers, graph layout, patch building, GitHub API. No interface code.
+- `Sources/GroveCore`: git commands, parsers, graph layout, patch building, GitHub and GitLab APIs. No interface code.
 - `Sources/Grove`: the SwiftUI app. The graph is an AppKit table (`GraphTable.swift`).
 - `Sources/grove-mcp`: the MCP server. `Toolbox.swift` has the tools, `Server.swift` the protocol.
 - `scripts/test.sh`: runs the tests against real temporary repositories.

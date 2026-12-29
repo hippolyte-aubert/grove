@@ -26,7 +26,7 @@ struct RepoView: View {
             }
             Button(item.choices.isEmpty ? "OK" : "Cancel", role: .cancel) {}
         } message: { Text($0.message) }
-        .onChange(of: account.user) { Task { await model.loadGitHubData() } }
+        .onChange(of: account.hosts) { Task { await model.loadHostedData() } }
     }
 
     // MARK: Toolbar
