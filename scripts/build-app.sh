@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 source scripts/sdk.sh
 CONFIG="${1:-release}"
 APP="${GROVE_APP:-dist/Grove.app}"
-VERSION="${GROVE_VERSION:-1.3.1}"
+VERSION="${GROVE_VERSION:-1.4.0}"
 # GROVE_BIN_DIR holds programs that are already built, see release.sh.
 if [ -z "${GROVE_BIN_DIR:-}" ]; then
   swift build -c "$CONFIG" --product Grove
