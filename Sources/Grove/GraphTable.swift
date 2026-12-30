@@ -172,7 +172,12 @@ struct GraphTable: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int { model.rows.count }
 
-        func tableViewSelectionDidChange(_ notification: Notification) {
+        /// A row is highlighted when the mouse goes down, but the change is only final when it comes up.
+        /// Store it right away: `update()` puts the stored selection back, and would undo a click still in progress.
+        func tableViewSelectionIsChanging(_ notification: Notification) { storeSelection() }
+        func tableViewSelectionDidChange(_ notification: Notification) { storeSelection() }
+
+        private func storeSelection() {
             guard !updatingSelection, let table, table.selectedRow >= 0 else { return }
             if let commit = commit(table.selectedRow) { model.selection = .commit(commit.sha) }
             else if model.workingCopies.indices.contains(table.selectedRow) {

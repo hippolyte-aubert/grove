@@ -5,7 +5,7 @@ import GroveCore
 /// Development aid: `Grove --ui-check steps.txt outdir /repo…` plays mouse and keyboard
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
-///     click X Y | dclick X Y | type TEXT | fill TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
+///     click X Y | dclick X Y | hold X Y | type TEXT | fill TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
 ///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | gitlab SERVER TOKEN | wait SECONDS | shot NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
@@ -48,6 +48,25 @@ enum UICheck {
                     }
                 }
                 await pause(0.5)
+            case "hold":  // a slow click, with the window updating between press and release
+                let n = argument.split(separator: " ").compactMap { Double($0) }
+                guard n.count == 2 else { continue }
+                for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    serial += 1
+                    if let event = NSEvent.mouseEvent(with: kind, location: NSPoint(x: n[0], y: window.frame.height - n[1]), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: window.windowNumber, context: nil, eventNumber: serial, clickCount: 1, pressure: 1) {
+                        NSApp.postEvent(event, atStart: false)
+                    }
+                    await pause(0.15)
+                    AppModel.shared.active?.objectWillChange.send()
+                    await pause(0.15)
+                }
+                if let model = AppModel.shared.active, let table = table(in: window) {
+                    var name = "\(model.selection.map { "\($0)" } ?? "none")"
+                    if case .commit(let sha) = model.selection { name = model.commits.first { $0.sha == sha }?.subject ?? sha }
+                    let i = table.selectedRow - model.workingCopies.count
+                    print("held: row \(table.selectedRow) \(model.commits.indices.contains(i) ? model.commits[i].subject : "uncommitted changes"), selected \(name)")
+                }
             case "type":
                 window.makeKey()
                 (window.firstResponder as? NSTextView)?.insertText(argument, replacementRange: NSRange(location: NSNotFound, length: 0))
