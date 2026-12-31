@@ -6,7 +6,7 @@ import GroveCore
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
 ///     click X Y | dclick X Y | hold X Y | type TEXT | fill TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
-///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | file PATH > TITLE | gitlab SERVER TOKEN | bottom | size W H | selected | wait SECONDS | shot NAME | dark | light
+///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | file PATH > TITLE | gitlab SERVER TOKEN | bottom | size W H | selected | wait SECONDS | shot NAME | capture NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
 @MainActor
@@ -175,10 +175,27 @@ enum UICheck {
                 guard let view = window.contentView?.superview ?? window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
                 view.cacheDisplay(in: view.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent(argument + ".png"))
+            case "capture":
+                // Out from under the real pointer, which highlights what it's over.
+                let parent = window.sheetParent ?? window, origin = parent.frame.origin
+                parent.setFrameOrigin(NSPoint(x: NSEvent.mouseLocation.x + 60, y: origin.y))
+                await pause(0.5)
+                defer { parent.setFrameOrigin(origin) }
+                guard let image = screenImage(of: window) else { print("can't capture the window"); continue }
+                try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent(argument + ".png"))
             default: print("unknown step \(line)")
             }
         }
         exit(0)
+    }
+
+    /// The window as macOS draws it, glass included, which `shot` can't show. An app may capture its own windows
+    /// without permission; recent SDKs hide the function that does it, hence the lookup.
+    private static func screenImage(of window: NSWindow) -> CGImage? {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { return nil }
+        // 8: just this window. 1 | 8: without its shadow, at full resolution.
+        return unsafeBitCast(symbol, to: Capture.self)(.null, 8, UInt32(window.windowNumber), 1 | 8)?.takeRetainedValue()
     }
 
     /// Controls ignore the first click in an inactive window. Activating would pull the user
