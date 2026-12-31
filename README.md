@@ -39,7 +39,8 @@ You need Apple's Command Line Tools. Full Xcode isn't required, and there are no
 - **Worktrees:** see every folder of a repository in the sidebar and graph, with its uncommitted changes, updated as people or agents work in them. Create one for a new or existing branch, open it in a tab, or compare all its work with another branch. Removing one moves its folder to the Trash, says what goes with it, and keeps the branch. Locked worktrees have to be unlocked first.
 - **Remotes:** clone, fetch, pull, push, force push (with lease), publish to GitHub or GitLab, prune.
 - **Conflicts:** pick a side for each conflict, then continue, skip or abort.
-- **Stashes, file history, blame and commit search.**
+- **Stashes:** set aside every change or only the files you pick, see what each stash holds, and restore it when you're ready.
+- **File history, blame and commit search.**
 - **GitHub:** browse and clone your repositories, see open pull requests, create new ones.
 - **GitLab:** the same with projects and merge requests, on gitlab.com and self-hosted servers, with your company's single sign-on.
 

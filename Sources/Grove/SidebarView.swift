@@ -30,7 +30,7 @@ struct SidebarView: View {
                     section("Tags", "tag", count: tags.count) {
                         if let sha = model.status.headSha { model.sheet = .createTag(at: sha) }
                     } content: { ForEach(tags) { refRow($0, title: $0.name) } }
-                    section("Stashes", "tray.full", count: model.stashes.count) { model.sheet = .stash } content: {
+                    section("Stashes", "tray.full", count: model.stashes.count) { model.sheet = .stash() } content: {
                         ForEach(model.stashes) { stash in
                             SidebarRow(icon: "tray", title: stash.message, selected: model.selection == .commit(stash.sha)) { model.reveal(stash.sha) }
                                 .contextMenu { MenuItems(actions: model.actions(for: stash)) }

@@ -63,7 +63,7 @@ struct RepositoryCommands: View {
             Divider()
             Button("New Branch…") { app.active?.sheet = .createBranch(at: nil) }.keyboardShortcut("b")
             Button("New Worktree…") { app.active?.sheet = .createWorktree() }.keyboardShortcut("b", modifiers: [.command, .shift])
-            Button("Stash Changes…") { app.active?.sheet = .stash }
+            Button("Stash Changes…") { app.active?.sheet = .stash() }
             Button("Stage All Changes") { app.active?.stageAll() }.keyboardShortcut("a", modifiers: [.command, .shift])
             Button("Undo Last Commit…") { app.active?.undoLastCommit() }
             Button("Undo History…") { app.active?.sheet = .history }.keyboardShortcut("z", modifiers: [.command, .option])

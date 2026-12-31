@@ -35,6 +35,69 @@ struct Field: View {
     }
 }
 
+struct StashSheet: View {
+    @ObservedObject var model: RepoModel
+    @State private var message = ""
+    /// nil means everything, including changes made while this is open.
+    @State private var chosen: Set<String>?
+
+    init(model: RepoModel, only: String?) {
+        self.model = model
+        _chosen = State(initialValue: only.map { [$0] })
+    }
+
+    /// A file with staged and unstaged changes is listed once, since both go into the stash.
+    private var files: [FileChange] {
+        var seen = Set<String>()
+        return (model.status.staged + model.status.unstaged).filter { seen.insert($0.path).inserted }.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    var body: some View {
+        let files = files, paths = Set(files.map(\.path)), new = Set(files.filter { $0.kind == .untracked }.map(\.path))
+        let picked = chosen?.intersection(paths) ?? paths
+        let hasConflicts = !model.status.conflicted.isEmpty
+        SheetFrame(title: "Stash Changes", button: picked.count == paths.count ? "Stash All" : picked.count == 1 ? "Stash 1 File" : "Stash \(picked.count) Files",
+                   enabled: !picked.isEmpty && !hasConflicts) { model.stash(message: message, paths: chosen == nil ? nil : picked) } content: {
+            Field(label: "Message (optional)", text: $message)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Toggle(isOn: Binding(get: { picked == paths }, set: { chosen = $0 ? nil : [] })) { Text("\(picked.count) of \(paths.count) files").fontWeight(.medium).monospacedDigit() }
+                    Spacer()
+                    if !new.isEmpty, new != paths {
+                        Toggle("New files", isOn: Binding(get: { new.isSubset(of: picked) }, set: { choose($0 ? picked.union(new) : picked.subtracting(new), of: paths) }))
+                    }
+                }
+                .padding(.horizontal, 10).frame(height: 30)
+                Divider()
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(files) { file in
+                            Toggle(isOn: Binding(get: { picked.contains(file.path) }, set: { choose($0 ? picked.union([file.path]) : picked.subtracting([file.path]), of: paths) })) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: file.kind.symbol).font(.system(size: 11)).foregroundStyle(file.kind.color).frame(width: 15)
+                                    Text(file.name).lineLimit(1).layoutPriority(1)
+                                    Text(file.folder).foregroundStyle(Theme.secondary).lineLimit(1).truncationMode(.head)
+                                    Spacer(minLength: 0)
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .help(file.path).accessibilityLabel("\(file.path), \(file.kind.label)").padding(.horizontal, 10).frame(height: 25)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .frame(height: min(CGFloat(files.count) * 25 + 8, 258))
+            }
+            .toggleStyle(.checkbox).font(.system(size: 12))
+            .background(Theme.background.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).stroke(Theme.border) }
+            if hasConflicts { Text("Resolve the conflicts first. Git can't stash while there are any.").foregroundStyle(Theme.warning).font(.system(size: 12)) }
+        }
+    }
+
+    private func choose(_ picked: Set<String>, of all: Set<String>) { chosen = picked == all ? nil : picked }
+}
+
 struct RepoSheetView: View {
     let sheet: RepoSheet
     @ObservedObject var model: RepoModel
@@ -97,11 +160,7 @@ struct RepoSheetView: View {
                 Field(label: "Name", prompt: "v1.0.0", text: $name)
                 Field(label: "Message (optional)", text: $text)
             }
-        case .stash:
-            SheetFrame(title: "Stash Changes", button: "Stash", enabled: !model.status.isClean) { model.stash(message: text, includeUntracked: flag) } content: {
-                Field(label: "Message (optional)", text: $text)
-                Toggle("Include new files", isOn: $flag)
-            }
+        case .stash(let only): StashSheet(model: model, only: only)
         case .addRemote:
             SheetFrame(title: "Add Remote", button: "Add Remote", enabled: !trimmed.isEmpty && !text.isEmpty) { model.addRemote(trimmed, url: text) } content: {
                 Field(label: "Name", text: $name)

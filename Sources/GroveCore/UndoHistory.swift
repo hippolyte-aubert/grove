@@ -337,7 +337,7 @@ extension GitRepository {
                                   "GIT_COMMITTER_NAME": "Grove", "GIT_COMMITTER_EMAIL": "grove@localhost"]
 
     /// Runs git with a scratch index, so the real one isn't touched.
-    private func withScratchIndex<T>(copying source: URL? = nil, _ body: ([String: String]) async throws -> T) async throws -> T {
+    func withScratchIndex<T>(copying source: URL? = nil, _ body: ([String: String]) async throws -> T) async throws -> T {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("grove-index-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -346,13 +346,13 @@ extension GitRepository {
         return try await body(["GIT_INDEX_FILE": index.path])
     }
 
-    private func isFile(_ path: String) -> Bool {
+    func isFile(_ path: String) -> Bool {
         // Looks at a link itself, so one that leads nowhere still counts.
         let type = try? FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(path).path)[.type] as? FileAttributeType
         return type != nil && type != .typeDirectory
     }
 
-    private func add(_ paths: [String], index: [String: String]) async throws {
+    func add(_ paths: [String], index: [String: String]) async throws {
         guard !paths.isEmpty else { return }
         try await Self.git(["add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], in: root, stdin: Data(paths.joined(separator: "\0").utf8), environment: index)
     }

@@ -61,7 +61,7 @@ struct RepoView: View {
                     }
                 Theme.border.frame(width: 1, height: 28).padding(.horizontal, 6)
                 tool("Branch", "arrow.triangle.branch", "New branch (⌘B)") { model.sheet = .createBranch(at: nil) }
-                tool("Stash", "tray.and.arrow.down", "Set your changes aside", enabled: !model.status.isClean) { model.sheet = .stash }
+                tool("Stash", "tray.and.arrow.down", "Set your changes aside", enabled: !model.status.isClean) { model.sheet = .stash() }
                 tool("Pop", "tray.and.arrow.up", "Restore the latest stash", enabled: !model.stashes.isEmpty) { if let s = model.stashes.first { model.pop(s) } }
                 tool("Undo", "arrow.uturn.backward", "Undo your last action", enabled: model.operation == nil && (model.status.headSha != nil || !model.history.isEmpty)) { model.undo() }
                 tool("History", "clock.arrow.circlepath", "See recent actions and take them back (⌥⌘Z)") { model.sheet = .history }

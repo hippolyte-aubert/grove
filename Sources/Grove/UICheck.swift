@@ -6,7 +6,7 @@ import GroveCore
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
 ///     click X Y | dclick X Y | hold X Y | type TEXT | fill TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
-///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | gitlab SERVER TOKEN | bottom | wait SECONDS | shot NAME | dark | light
+///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | file PATH > TITLE | gitlab SERVER TOKEN | bottom | wait SECONDS | shot NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
 @MainActor
@@ -119,6 +119,13 @@ enum UICheck {
                 let item = dropMenu?.items.flatMap { [$0] + ($0.submenu?.items ?? []) }.first { $0.title == argument }
                 if let item, let action = item.action { NSApp.sendAction(action, to: item.target, from: item) } else { print("no drop item \(argument)") }
                 await pause(1.2)
+            case "file":  // from the menu of a changed file: PATH > TITLE
+                if let model = AppModel.shared.active, let split = argument.range(of: " > "),
+                   let file = (model.status.unstaged + model.status.staged).first(where: { $0.path == argument[..<split.lowerBound] }) {
+                    let item = model.fileActions(for: file, source: model.status.unstaged.contains(file) ? .unstaged : .staged).first { $0.title == argument[split.upperBound...] }
+                    if let run = item?.action { run() } else { print("no item \(argument)") }
+                } else { print("no file \(argument)") }
+                await pause(0.8)
             case "history": AppModel.shared.active?.center = .history(argument); await pause(0.8)
             case "action", "branch":  // from the menu of the selected commit or worktree, or of the branch named first
                 var actions: [MenuAction] = [], argument = argument

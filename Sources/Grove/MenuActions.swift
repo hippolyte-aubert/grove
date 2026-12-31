@@ -177,6 +177,7 @@ extension RepoModel {
         switch source {
         case .unstaged:
             list += [MenuAction(title: "Stage") { self.stage([file]) },
+                     MenuAction(title: "Stash File…") { self.sheet = .stash(only: file.path) },
                      MenuAction(title: "Discard Changes…", destructive: true) { self.discard([file]) }]
             if file.kind == .untracked {
                 let ext = (file.path as NSString).pathExtension
@@ -185,7 +186,9 @@ extension RepoModel {
                 if !file.folder.isEmpty { options.append(MenuAction(title: "Ignore Folder \(file.folder)") { self.ignore("/" + file.folder + "/") }) }
                 list.append(MenuAction(title: "Ignore", children: options))
             }
-        case .staged: list.append(MenuAction(title: "Unstage") { self.unstage([file]) })
+        case .staged:
+            list += [MenuAction(title: "Unstage") { self.unstage([file]) },
+                     MenuAction(title: "Stash File…") { self.sheet = .stash(only: file.path) }]
         case .commit, .worktree, .comparison: break
         }
         let tracked = file.kind != .untracked && file.kind != .added

@@ -171,6 +171,8 @@ struct CommitDetailView: View {
     var body: some View {
         if let detail = model.detail {
             let commit = Commit(sha: detail.sha, parents: detail.parents, author: detail.author, email: detail.email, subject: subject(detail))
+            let isStash = model.stashes.contains { $0.sha == detail.sha }
+            let new = isStash ? model.stashedNewFiles : nil, count = detail.files.count + (new?.files.count ?? 0)
             VStack(spacing: 0) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -190,7 +192,8 @@ struct CommitDetailView: View {
                         }
                         HStack(spacing: 6) {
                             Button(String(detail.sha.prefix(10))) { copyToClipboard(detail.sha); model.flash("SHA copied") }.help("Copy the full SHA")
-                            ForEach(detail.parents, id: \.self) { parent in
+                            // A stash's other parents are git's own bookkeeping.
+                            ForEach(isStash ? Array(detail.parents.prefix(1)) : detail.parents, id: \.self) { parent in
                                 Button("Parent \(parent.prefix(7))") { model.reveal(parent) }
                             }
                         }
@@ -199,11 +202,14 @@ struct CommitDetailView: View {
                     .font(.system(size: 12)).frame(maxWidth: .infinity, alignment: .leading).padding(14)
                 }
                 .frame(maxHeight: 230).fixedSize(horizontal: false, vertical: true)
-                SectionBar(title: detail.files.count == 1 ? "1 changed file" : "\(detail.files.count) changed files") {
+                SectionBar(title: count == 1 ? "1 changed file" : "\(count) changed files") {
                     Menu("Actions") { MenuItems(actions: model.actions(for: commit)) }.fixedSize()
                 }
                 ScrollView {
-                    LazyVStack(spacing: 0) { ForEach(detail.files) { FileRow(model: model, file: $0, source: .commit(detail.sha)) } }
+                    LazyVStack(spacing: 0) {
+                        ForEach(detail.files) { FileRow(model: model, file: $0, source: .commit(detail.sha)) }
+                        if let new { ForEach(new.files) { FileRow(model: model, file: $0, source: .commit(new.commit)) } }
+                    }
                 }
                 .frame(maxHeight: .infinity)
             }

@@ -61,11 +61,13 @@ struct Confirmation: Identifiable {
 }
 
 enum RepoSheet: Identifiable {
-    case createBranch(at: String?), renameBranch(Ref), createTag(at: String), stash, addRemote, editRemote(Remote), publish
+    case createBranch(at: String?), renameBranch(Ref), createTag(at: String), addRemote, editRemote(Remote), publish
     /// nil means the checked-out branch, and a suggested base.
     case pullRequest(head: Ref? = nil, base: String? = nil)
     case rebase(RebasePlan)
     case history
+    /// Every change, unless it starts with just one file picked.
+    case stash(only: String? = nil)
     /// A worktree for `branch`, or for a new branch starting at `sha` or the current commit.
     case createWorktree(branch: Ref? = nil, at: String? = nil)
     var id: String {
@@ -119,6 +121,8 @@ final class RepoModel: ObservableObject, Identifiable {
     // What the user is looking at
     @Published var selection: Selection? { didSet { if selection != oldValue { selectionChanged() } } }
     @Published private(set) var detail: CommitDetail?
+    /// Of the selected stash, with the commit that holds them.
+    @Published private(set) var stashedNewFiles: (commit: String, files: [FileChange])?
     @Published var center = CenterMode.graph { didSet { if center != oldValue { loadCenter() } } }
     @Published private(set) var diff: FileDiff?
     /// Syntax colours by line id, and both versions if the file is a picture. Always set just before `diff`.
@@ -299,7 +303,8 @@ final class RepoModel: ObservableObject, Identifiable {
         detailTask = Task {
             do {
                 let detail = try await git.detail(of: sha)
-                if !Task.isCancelled { self.detail = detail }
+                let new = if let stash = stashes.first(where: { $0.sha == sha }) { try await git.newFiles(in: stash) } else { nil as (commit: String, files: [FileChange])? }
+                if !Task.isCancelled { (self.detail, stashedNewFiles) = (detail, new) }
             } catch { if !Task.isCancelled { show(error: error, title: "Couldn't read that commit") } }
         }
     }
@@ -855,8 +860,10 @@ final class RepoModel: ObservableObject, Identifiable {
 
     // MARK: Stashes
 
-    func stash(message: String, includeUntracked: Bool) {
-        perform("Stashing", done: "Changes stashed") { [git] in try await git.stashPush(message: message, includeUntracked: includeUntracked) }
+    /// `paths` are the files to stash, or nil for all of them.
+    func stash(message: String, paths: Set<String>?) {
+        let done = paths.map { $0.count == 1 ? "1 file stashed" : "\($0.count) files stashed" } ?? "Changes stashed"
+        perform("Stashing", done: done) { [git] in try await git.stashPush(message: message, paths: paths) }
     }
     func pop(_ stash: Stash) { perform("Popping stash", done: "Stash restored", record: UndoableAction("Popped stash “\(stash.message)”")) { [git] in try await git.stashPop(stash) } }
     func apply(_ stash: Stash) { perform("Applying stash", done: "Stash applied") { [git] in try await git.stashApply(stash) } }

@@ -138,7 +138,7 @@ struct GraphTable: NSViewRepresentable {
             if let tree = model.workingCopies[row].worktree { return ActionMenuItem.menu(model.actions(for: tree)) }
             return ActionMenuItem.menu([
                 MenuAction(title: "Stage All Changes") { [model] in model.stageAll() },
-                MenuAction(title: "Stash Changes…") { [model] in model.sheet = .stash },
+                MenuAction(title: "Stash Changes…") { [model] in model.sheet = .stash() },
             ])
         }
 
