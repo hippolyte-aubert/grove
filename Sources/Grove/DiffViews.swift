@@ -461,6 +461,7 @@ struct BlameView: View {
                     }
                     .frame(minWidth: 300 + CGFloat(model.blame.map(\.text.count).max() ?? 0) * Theme.monoAdvance, alignment: .leading)
                 }
+                .defaultScrollAnchor(.topLeading)  // macOS 26 centres short files otherwise
             }
         }
         .background(Theme.background)

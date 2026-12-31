@@ -159,7 +159,7 @@ final class RepoModel: ObservableObject, Identifiable {
     private var watchedWorktrees: [String] = []
     private var worktreeTask: Task<Void, Never>?, worktreesStale = false
     private var comparisonTask: Task<Void, Never>?
-    private var refreshing = false, refreshAgain = false
+    private var refreshing = false, refreshWaiters: [CheckedContinuation<Void, Never>] = []
     private var centerTask: Task<Void, Never>?, detailTask: Task<Void, Never>?, noticeTask: Task<Void, Never>?
     private var fetchLoop: Task<Void, Never>?
 
@@ -213,13 +213,18 @@ final class RepoModel: ObservableObject, Identifiable {
     }
 
     /// Refreshes never overlap; a request made during one runs right after it.
+    /// Returns once everything up to this call has been read, even if another refresh was already running:
+    /// callers go on to look at the new state, such as whether a merge stopped on conflicts.
     func refresh() async {
-        if refreshing { refreshAgain = true; return }
+        if refreshing { await withCheckedContinuation { refreshWaiters.append($0) }; return }
         refreshing = true
-        repeat {
-            refreshAgain = false
+        await reload()
+        while !refreshWaiters.isEmpty {
+            let waiting = refreshWaiters
+            refreshWaiters = []
             await reload()
-        } while refreshAgain
+            waiting.forEach { $0.resume() }
+        }
         refreshing = false
     }
 
