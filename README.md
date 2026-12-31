@@ -13,6 +13,12 @@ Download the zip from the [latest release](https://github.com/hippolyte-aubert/g
 
 Grove isn't notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Or build it yourself, which avoids the warning.
 
+### Updates
+
+Grove asks GitHub once a day whether there's a new version. If there is, **Update** appears at the top right; click it to download the new version, replace the old one and reopen Grove. You can also check with **Grove → Check for Updates…**, or turn the daily check off in Settings. The check sends nothing about you or your repositories.
+
+Every update is signed with a private key that isn't on GitHub. Grove refuses to install anything without a valid signature, or whose contents don't match it, so even someone who got into the GitHub account couldn't send you a fake update this way. Downloads you install by hand aren't covered by this check. Versions up to 1.4.1 can't update themselves, so replace those by hand once.
+
 ## Build it
 
     scripts/build-app.sh
@@ -149,7 +155,8 @@ It works on the folder it starts in, and agents can name other repositories. To 
 - `Sources/grove-mcp`: the MCP server. `Toolbox.swift` has the tools, `Server.swift` the protocol.
 - `scripts/test.sh`: runs the tests against real temporary repositories.
 - `scripts/ui-check.sh`: plays clicks and keys through the real window and saves snapshots. Steps are described in `UICheck.swift`.
-- `scripts/release.sh VERSION`: builds the zip for a GitHub release.
+- `scripts/release.sh VERSION`: builds the zip for a GitHub release. Tag the release `vVERSION` and upload the zip and its `.sig` without renaming them, or the app won't accept the update.
+- `swift scripts/sign-release.swift`: signs the zip; `release.sh` runs it for you. The private key is in the maintainer's login keychain, and macOS asks before it's used. If you distribute your own version of Grove, make your own key with `create`, and put the public key it prints and your own repository in `Sources/GroveCore/Updates.swift`.
 
 ## License
 

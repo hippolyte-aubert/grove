@@ -510,6 +510,7 @@ struct SettingsView: View {
             Section("Appearance") {
                 Picker("Theme", selection: $appearance) { Text("Match system").tag("system"); Text("Dark").tag("dark"); Text("Light").tag("light") }
             }
+            UpdateSettings(updates: .shared)
         }
         .formStyle(.grouped).frame(width: 520, height: 580)
         .task {

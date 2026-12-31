@@ -6,7 +6,7 @@ import GroveCore
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
 ///     click X Y | dclick X Y | hold X Y | type TEXT | fill TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
-///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | gitlab SERVER TOKEN | wait SECONDS | shot NAME | dark | light
+///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | gitlab SERVER TOKEN | bottom | wait SECONDS | shot NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
 @MainActor
@@ -150,6 +150,12 @@ enum UICheck {
             case "front":
                 if let window = NSApp.windows.first(where: { $0.title == argument }) { window.orderFrontRegardless(); chosen = window }
                 else { print("no window \(argument), only", NSApp.windows.map { "\($0.title) \($0.identifier?.rawValue ?? "") \($0.isVisible)" }) }
+                await pause(0.4)
+            case "bottom":  // scroll the front window's first list to its end
+                func find(_ view: NSView) -> NSScrollView? { (view as? NSScrollView) ?? view.subviews.lazy.compactMap(find).first }
+                if let scroll = window.contentView.flatMap(find), let page = scroll.documentView {
+                    scroll.contentView.scroll(to: NSPoint(x: 0, y: page.isFlipped ? page.frame.height - scroll.contentView.bounds.height : 0))
+                }
                 await pause(0.4)
             case "shot":
                 guard let view = window.contentView?.superview ?? window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }

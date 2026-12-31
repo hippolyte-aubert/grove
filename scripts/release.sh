@@ -22,4 +22,6 @@ for product in Grove grove-mcp; do
 done
 GROVE_BIN_DIR="$BIN" GROVE_APP="$OUT/Grove.app" scripts/build-app.sh release
 ditto -c -k --keepParent "$OUT/Grove.app" "$OUT/Grove-$GROVE_VERSION.zip"
+# Grove refuses updates that aren't signed. macOS asks before the key is used: choose Allow.
+swift scripts/sign-release.swift sign "$GROVE_VERSION" "$OUT/Grove-$GROVE_VERSION.zip" || echo "NOT SIGNED: don't publish this as an update." >&2
 ( cd "$OUT" && shasum -a 256 "Grove-$GROVE_VERSION.zip" | tee "Grove-$GROVE_VERSION.zip.sha256" )

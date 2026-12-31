@@ -13,6 +13,7 @@ struct GroveApp: App {
                 .onAppear { applyAppearance() }
                 .onChange(of: appearance) { applyAppearance() }
                 .task {
+                    UpdateModel.shared.start()
                     await app.restore()
                     #if DEBUG
                     await UICheck.runIfRequested()
@@ -22,6 +23,7 @@ struct GroveApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1380, height: 860)
         .commands {
+            CommandGroup(after: .appInfo) { Button("Check for Updates…") { UpdateModel.shared.checkNow() } }
             CommandGroup(replacing: .newItem) { FileCommands(app: app) }
             CommandMenu("Repository") { RepositoryCommands(app: app) }
         }
@@ -114,6 +116,7 @@ struct RootView: View {
             Button { app.activeID = nil } label: { Image(systemName: "plus").frame(width: 26, height: 26).contentShape(Rectangle()) }
                 .buttonStyle(.borderless).help("Open another repository").accessibilityLabel("Open another repository")
             WindowDragArea()
+            UpdateButton(updates: .shared)
             SettingsLink {
                 HStack(spacing: 6) {
                     if let user = account.hosts.first.flatMap(account.user(on:)) {
