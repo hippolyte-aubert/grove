@@ -27,6 +27,10 @@ public struct FileDiff: Hashable, Sendable {
     public var isBinary = false
     public var isNew = false
     public var isDeleted = false
+    /// Lines that differ only in whitespace are shown as unchanged. Such a diff can be read but not staged from.
+    public var ignoresWhitespace = false
+    /// Nothing is left to show because whitespace is ignored.
+    public var hasOnlyWhitespaceChanges = false
     public init() {}
 
     public var additions: Int { hunks.reduce(0) { $0 + $1.lines.filter { $0.kind == .addition }.count } }

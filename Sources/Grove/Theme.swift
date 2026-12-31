@@ -39,6 +39,15 @@ enum Theme {
     ]
     static func lane(_ column: Int) -> NSColor { lanes[column % lanes.count] }
 
+    /// Readable on added and removed lines too, in both appearances.
+    static func syntax(_ kind: SyntaxSpan.Kind) -> Color { syntaxColors[kind]! }
+    private static let syntaxColors: [SyntaxSpan.Kind: Color] = [
+        .keyword: Color(nsColor: dynamic(0x7426B5, 0xCFA8FF)), .string: Color(nsColor: dynamic(0x8A4300, 0xF3BC85)),
+        .comment: Color(nsColor: dynamic(0x535D6B, 0xA3AEBE)), .number: Color(nsColor: dynamic(0x0A58A6, 0x86C8FF)),
+        .type: Color(nsColor: dynamic(0x07615D, 0x6EDCD1)), .function: Color(nsColor: dynamic(0x3843A8, 0xB3BEFF)),
+        .attribute: Color(nsColor: dynamic(0x94205F, 0xF9A8CF)),
+    ]
+
     static let mono = Font.system(size: 12, design: .monospaced)
     static let monoAdvance: CGFloat = {
         let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)

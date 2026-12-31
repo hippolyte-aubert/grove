@@ -45,10 +45,17 @@ struct DiffView: View {
     @ObservedObject var model: RepoModel
     let target: DiffTarget
     @AppStorage("splitDiff") private var split = false
+    @AppStorage(RepoModel.hidesWhitespace) private var hidesWhitespace = false
+    @AppStorage("pictureMode") private var pictureMode = PictureMode.sideBySide
+    /// For files that are both a picture and text.
+    @AppStorage("picturesAsText") private var picturesAsText = false
     @State private var showLarge = false
 
     /// Only the open folder's changes can be staged or discarded from here.
     private var isWorking: Bool { target.source == .staged || target.source == .unstaged }
+    /// Hiding whitespace leaves nothing exact to build a patch from.
+    private var canPickLines: Bool { isWorking && model.diff?.ignoresWhitespace != true }
+    private var pictures: PicturePair? { picturesAsText && PicturePair.isText(target.file.path) ? nil : model.pictures }
     private var subtitle: String {
         switch target.source {
         case .worktree(let path, _), .comparison(let path, _): "in " + (path as NSString).lastPathComponent
@@ -59,21 +66,57 @@ struct DiffView: View {
     var body: some View {
         VStack(spacing: 0) {
             PaneHeader(model: model, icon: target.file.kind.symbol, title: target.file.path, subtitle: subtitle) {
-                if let diff = model.diff, !diff.isBinary {
+                if let diff = model.diff, !diff.isBinary, pictures == nil {
                     Text("+\(diff.additions)").foregroundStyle(Theme.added).monospacedDigit()
                     Text("−\(diff.deletions)").foregroundStyle(Theme.removed).monospacedDigit()
                 }
                 if !model.selectedLines.isEmpty { lineButtons }
-                Picker("Layout", selection: $split) {
-                    Text("Inline").tag(false)
-                    Text("Split").tag(true)
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                viewOptions
                 fileButton
             }
+            if model.diff?.ignoresWhitespace == true, pictures == nil { whitespaceNote }
             content
         }
         .background(Theme.background)
+        // Also runs when coming back to this tab, where the setting may have changed in the meantime.
+        .task(id: hidesWhitespace) { if model.diff != nil { model.whitespaceSettingChanged() } }
+    }
+
+    @ViewBuilder private var viewOptions: some View {
+        if model.pictures != nil, PicturePair.isText(target.file.path) {
+            Picker("Show as", selection: $picturesAsText) { Text("Picture").tag(false); Text("Text").tag(true) }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
+        if let pictures {
+            if case .picture = pictures.old, case .picture = pictures.new, !pictures.isSame {
+                Picker("Compare", selection: $pictureMode) { ForEach(PictureMode.allCases, id: \.self) { Text($0.rawValue) } }
+                    .labelsHidden().fixedSize().help("How to compare the two versions")
+            }
+        } else if model.diff?.isBinary != true {
+            whitespaceButton
+            Picker("Layout", selection: $split) {
+                Text("Inline").tag(false)
+                Text("Split").tag(true)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+        }
+    }
+
+    @ViewBuilder private var whitespaceButton: some View {
+        let button = Button { hidesWhitespace.toggle() } label: { Image(systemName: "space") }
+            .help(hidesWhitespace ? "Show whitespace changes" : "Hide whitespace changes")
+            .accessibilityLabel("Hide whitespace changes").accessibilityAddTraits(hidesWhitespace ? .isSelected : [])
+        if hidesWhitespace { button.buttonStyle(.borderedProminent) } else { button }
+    }
+
+    private var whitespaceNote: some View {
+        HStack(spacing: 8) {
+            Text("Whitespace changes are hidden." + (target.source == .staged ? " Unstage File includes them." : isWorking ? " Stage File includes them." : ""))
+            Button(isWorking ? "Show Them to Pick Lines" : "Show Them") { hidesWhitespace = false }.controlSize(.small)
+            Spacer()
+        }
+        .font(.system(size: 12)).foregroundStyle(Theme.secondary).padding(.horizontal, 12).frame(height: 30)
+        .background(Theme.panel).overlay(alignment: .bottom) { Theme.border.frame(height: 1) }
     }
 
     @ViewBuilder private var lineButtons: some View {
@@ -99,8 +142,12 @@ struct DiffView: View {
 
     @ViewBuilder private var content: some View {
         if let diff = model.diff {
-            if diff.isBinary {
+            if let pictures {
+                PictureDiffView(pair: pictures, mode: pictureMode)
+            } else if diff.isBinary {
                 Placeholder(icon: "doc", title: "Binary file", message: "There's no text to compare.")
+            } else if diff.hasOnlyWhitespaceChanges {
+                Placeholder(icon: "space", title: "Only whitespace changed", message: "Spaces, tabs or line endings are different.")
             } else if diff.hunks.isEmpty {
                 Placeholder(icon: "equal.circle", title: "No text changes", message: "The file is empty, or only its name or permissions changed.")
             } else if diff.lineCount > 20_000 && !showLarge {
@@ -144,7 +191,7 @@ struct DiffView: View {
     private func hunkHeader(_ hunk: DiffHunk) -> some View {
         let all = Set(hunk.lines.filter { $0.kind != .context }.map(\.id))
         return HStack(spacing: 10) {
-            if isWorking {
+            if canPickLines {
                 if target.source == .staged {
                     Button("Unstage Hunk") { model.applyLines(.unstage, all) }
                 } else {
@@ -160,13 +207,13 @@ struct DiffView: View {
     }
 
     private func toggle(_ line: DiffLine) {
-        guard isWorking, line.kind != .context else { return }
+        guard canPickLines, line.kind != .context else { return }
         if model.selectedLines.remove(line.id) == nil { model.selectedLines.insert(line.id) }
     }
 
     /// Changed lines in the working copy are buttons that pick lines to stage.
     @ViewBuilder private func selectable<V: View>(_ line: DiffLine, @ViewBuilder _ row: () -> V) -> some View {
-        if isWorking, line.kind != .context {
+        if canPickLines, line.kind != .context {
             Button { toggle(line) } label: { row().contentShape(Rectangle()) }.buttonStyle(.plain).help("Click to select this line")
         } else { row() }
     }
@@ -176,7 +223,7 @@ struct DiffView: View {
         return selectable(line) { HStack(spacing: 0) {
             number(line.oldNumber)
             number(line.newNumber)
-            DiffText(line: line)
+            DiffText(line: line, spans: model.syntax[line.id])
         }
         .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
         .background(background(line.kind, selected))
@@ -188,7 +235,7 @@ struct DiffView: View {
             let selected = model.selectedLines.contains(line.id)
             selectable(line) { HStack(alignment: .firstTextBaseline, spacing: 0) {
                 number(old ? line.oldNumber : line.newNumber)
-                DiffText(line: line, wraps: true)
+                DiffText(line: line, spans: model.syntax[line.id], wraps: true)
             }
             .padding(.vertical, 1.5)
             .frame(maxWidth: .infinity, minHeight: 18, maxHeight: .infinity, alignment: .topLeading)
@@ -205,24 +252,45 @@ struct DiffView: View {
     private func background(_ kind: DiffLine.Kind, _ selected: Bool) -> Color {
         switch kind {
         case .context: .clear
-        case .addition: Theme.added.opacity(selected ? 0.36 : 0.15)
-        case .deletion: Theme.removed.opacity(selected ? 0.36 : 0.15)
+        case .addition: Theme.added.opacity(selected ? 0.27 : 0.15)
+        case .deletion: Theme.removed.opacity(selected ? 0.27 : 0.15)
         }
     }
 }
 
 struct DiffText: View {
     let line: DiffLine
+    var spans: [SyntaxSpan]?
     var wraps = false
     static func display(_ line: DiffLine) -> String { String(line.text.replacingOccurrences(of: "\t", with: "    ").prefix(2000)) }
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(line.kind == .addition ? "+" : line.kind == .deletion ? "−" : " ").frame(width: 16)
                 .foregroundStyle(line.kind == .addition ? Theme.added : Theme.removed)
-            Text(Self.display(line)).fixedSize(horizontal: !wraps, vertical: true)
+            text.fixedSize(horizontal: !wraps, vertical: true)
             if line.noNewline { Text("  no newline at end").foregroundStyle(Theme.secondary).italic() }
         }
         .font(Theme.mono).foregroundStyle(Theme.text)
+    }
+
+    private var text: Text {
+        guard let spans, line.raw.count <= 2000 else { return Text(Self.display(line)) }
+        var result = AttributedString()
+        func add(_ range: Range<Int>, _ color: Color?) {
+            guard !range.isEmpty else { return }
+            let bytes = line.raw.dropFirst(range.lowerBound).prefix(range.count)
+            var part = AttributedString(String(decoding: bytes, as: UTF8.self).replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\t", with: "    "))
+            part.foregroundColor = color
+            result += part
+        }
+        var position = 0
+        for span in spans {
+            add(position..<max(position, span.range.lowerBound), nil)
+            add(span.range, Theme.syntax(span.kind))
+            position = span.range.upperBound
+        }
+        add(position..<max(position, line.raw.count), nil)
+        return Text(result)
     }
 }
 

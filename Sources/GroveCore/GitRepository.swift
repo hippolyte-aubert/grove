@@ -210,21 +210,71 @@ public struct GitRepository: Sendable {
     static let diffOptions = ["--no-color", "--no-ext-diff", "--no-textconv",
                                       "--src-prefix=a/", "--dst-prefix=b/", "-U3"]
 
-    public func diff(commit sha: String, file: FileChange) async throws -> FileDiff {
-        let base = try await base(of: sha)
-        let paths = [file.oldPath, file.path].compactMap { $0 }
-        return DiffParser.parse(try await read(["diff"] + Self.diffOptions + ["-M", base, sha, "--"] + paths).stdout)
+    /// What a file's change is measured between.
+    public enum Comparison: Hashable, Sendable {
+        /// A commit and its first parent.
+        case commit(String)
+        /// The last commit and the index.
+        case staged
+        /// The index and the file on disk.
+        case unstaged
+        /// A commit and the file on disk.
+        case since(String)
     }
 
-    public func diff(workingFile file: FileChange, staged: Bool) async throws -> FileDiff {
-        let data: Data
+    public func diff(commit sha: String, file: FileChange) async throws -> FileDiff { try await diff(file, in: .commit(sha)) }
+    public func diff(workingFile file: FileChange, staged: Bool) async throws -> FileDiff { try await diff(file, in: staged ? .staged : .unstaged) }
+
+    public func diff(_ file: FileChange, in comparison: Comparison, ignoringWhitespace: Bool = false) async throws -> FileDiff {
+        // A file that's only on one side has nothing to compare its whitespace with.
+        guard ignoringWhitespace, ![.added, .untracked, .deleted].contains(file.kind) else { return try await diff(file, in: comparison, options: []) }
+        var diff = try await diff(file, in: comparison, options: ["--ignore-all-space"])
+        diff.ignoresWhitespace = true
+        if diff.hunks.isEmpty, !diff.isBinary { diff.hasOnlyWhitespaceChanges = try await !self.diff(file, in: comparison, options: []).hunks.isEmpty }
+        return diff
+    }
+
+    private func diff(_ file: FileChange, in comparison: Comparison, options: [String]) async throws -> FileDiff {
+        let options = Self.diffOptions + options
         if file.kind == .untracked {
-            data = try await read(["diff", "--no-index"] + Self.diffOptions + ["--", "/dev/null", file.path], accept: [0, 1]).stdout
-        } else {
-            let paths = [file.oldPath, file.path].compactMap { $0 }
-            data = try await read(["diff"] + Self.diffOptions + (staged ? ["--cached", "-M"] : []) + ["--"] + paths).stdout
+            return DiffParser.parse(try await read(["diff", "--no-index"] + options + ["--", "/dev/null", file.path], accept: [0, 1]).stdout)
         }
-        return DiffParser.parse(data)
+        let range = switch comparison {
+        case .commit(let sha): ["-M", try await base(of: sha), sha]
+        case .staged: ["--cached", "-M"]
+        case .unstaged: [String]()
+        case .since(let base): ["-M", base]
+        }
+        return DiffParser.parse(try await read(["diff"] + options + range + ["--"] + [file.oldPath, file.path].compactMap { $0 }).stdout)
+    }
+
+    /// The whole file before and after a change. A side is nil when the file isn't there, can't be read or is over `limit` bytes.
+    ///
+    /// - Parameter converted: true gives what a checkout would write, such as the picture behind a Git LFS pointer.
+    public func versions(of file: FileChange, in comparison: Comparison, converted: Bool = false, limit: Int) async throws -> (old: Data?, new: Data?) {
+        let old: String, new: String?
+        switch comparison {
+        case .commit(let sha): (old, new) = (try await base(of: sha) + ":", sha + ":")
+        case .staged: (old, new) = ("HEAD:", ":0:")
+        // An unresolved file has no single version in the index, so take this side's.
+        case .unstaged: (old, new) = (file.kind == .conflicted ? ":2:" : ":0:", nil)
+        case .since(let base): (old, new) = (base + ":", nil)
+        }
+        @Sendable func stored(_ object: String) async -> Data? {
+            guard let size = try? await read(["cat-file", "-s", object]).trimmed, let size = Int(size), size <= limit else { return nil }
+            return try? await read(["cat-file", converted ? "--filters" : "blob", object]).stdout
+        }
+        async let before = [.added, .untracked].contains(file.kind) ? nil : stored(old + (file.oldPath ?? file.path))
+        async let after = file.kind == .deleted ? nil : new == nil ? onDisk(file.path, limit: limit) : stored(new! + file.path)
+        return await (before, after)
+    }
+
+    private func onDisk(_ path: String, limit: Int) async -> Data? {
+        let url = root.appendingPathComponent(path)
+        // Git stores where a link points, not the file behind it.
+        guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), info.isRegularFile == true,
+              (info.fileSize ?? 0) <= limit else { return nil }
+        return try? Data(contentsOf: url)
     }
 
     /// Turns a branch, tag or sha into a commit sha. Anything else, including text that
@@ -329,6 +379,10 @@ public struct GitRepository: Sendable {
     /// Applies only the selected diff lines.
     public func apply(_ action: LineAction, lines: Set<Int>, of diff: FileDiff, file: FileChange) async throws {
         let reverse = action != .stage
+        // Its unchanged lines may differ from the real ones, so a patch made from it could be wrong.
+        guard !diff.ignoresWhitespace else {
+            throw CommandError(command: "git apply", status: 1, message: "Show whitespace changes first, then choose the lines again.")
+        }
         guard let patch = PatchBuilder.patch(from: diff, selecting: lines, reverse: reverse) else { return }
         if action == .stage, file.kind == .untracked {
             // Register the path first, so the rest of the file stays visible as unstaged.

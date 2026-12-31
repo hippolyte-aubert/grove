@@ -184,9 +184,5 @@ extension GitRepository {
     }
 
     /// One file of a comparison.
-    public func diff(_ file: FileChange, since base: String) async throws -> FileDiff {
-        if file.kind == .untracked { return try await diff(workingFile: file, staged: false) }
-        let paths = [file.oldPath, file.path].compactMap { $0 }
-        return DiffParser.parse(try await read(["diff"] + Self.diffOptions + ["-M", base, "--"] + paths).stdout)
-    }
+    public func diff(_ file: FileChange, since base: String) async throws -> FileDiff { try await diff(file, in: .since(base)) }
 }

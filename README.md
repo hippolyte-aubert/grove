@@ -25,13 +25,15 @@ You need Apple's Command Line Tools. Full Xcode isn't required, and there are no
 - **Graph:** coloured lanes for every branch, tag, stash and uncommitted change. Double-click a labelled commit to check it out; right-click a commit for everything else.
 - **Drag and drop:** drag a branch label onto another branch in the graph, then choose merge, fast-forward, rebase or new pull request. Only the choices that make sense for those two branches are offered. When a label shows `+2`, drag the `+2` for the other branches on that commit.
 - **Changes:** stage, unstage or discard files, hunks or single lines. Commit, amend, undo, commit and push.
+- **Diffs:** inline or split, with syntax colours for more than 30 languages and file formats. Hide whitespace changes with the ␣ button; show them again to stage single lines.
+- **Pictures:** compare the old and new version side by side, with a swipe line, by fading, or by showing only what differs. Works for PNG, JPEG, GIF, WebP, HEIC, TIFF, icons and SVG, including files in Git LFS.
 - **Branches:** create, rename, delete, check out, merge, rebase, cherry-pick, revert, reset, tag.
 - **Interactive rebase:** right-click a commit and choose **Interactive Rebase from Here** to reorder, reword, squash, fix up or drop it and the commits after it. To move a branch at the same time, drag it onto another one. Undo restores the branch afterwards. Ranges that include a merge commit aren't supported.
 - **Undo history:** a list of what you did in a folder, each with a way back: commits, merges, rebases, pulls, resets, deleted or renamed branches, tags and stashes, and discarded changes. A hard reset saves your uncommitted changes first, and undoing it brings them back. An undo can be undone too.
 - **Worktrees:** see every folder of a repository in the sidebar and graph, with its uncommitted changes, updated as people or agents work in them. Create one for a new or existing branch, open it in a tab, or compare all its work with another branch. Removing one moves its folder to the Trash, says what goes with it, and keeps the branch. Locked worktrees have to be unlocked first.
 - **Remotes:** clone, fetch, pull, push, force push (with lease), publish to GitHub or GitLab, prune.
 - **Conflicts:** pick a side for each conflict, then continue, skip or abort.
-- **Stashes, file history, blame, commit search, inline and split diffs.**
+- **Stashes, file history, blame and commit search.**
 - **GitHub:** browse and clone your repositories, see open pull requests, create new ones.
 - **GitLab:** the same with projects and merge requests, on gitlab.com and self-hosted servers, with your company's single sign-on.
 
@@ -142,7 +144,7 @@ It works on the folder it starts in, and agents can name other repositories. To 
 
 ## Code
 
-- `Sources/GroveCore`: git commands, parsers, graph layout, patch building, GitHub and GitLab APIs. No interface code.
+- `Sources/GroveCore`: git commands, parsers, graph layout, patch building, syntax colours (`Syntax.swift`), GitHub and GitLab APIs. No interface code.
 - `Sources/Grove`: the SwiftUI app. The graph is an AppKit table (`GraphTable.swift`).
 - `Sources/grove-mcp`: the MCP server. `Toolbox.swift` has the tools, `Server.swift` the protocol.
 - `scripts/test.sh`: runs the tests against real temporary repositories.

@@ -30,6 +30,18 @@ struct DiffTarget: Equatable {
         self.file = FileChange(path: file.path, oldPath: file.oldPath, kind: file.kind)
         self.source = source
     }
+
+    /// The folder to ask, and what to compare there.
+    func comparison(in open: GitRepository) -> (GitRepository, GitRepository.Comparison) {
+        func folder(_ path: String) -> GitRepository { GitRepository(root: URL(fileURLWithPath: path)) }
+        switch source {
+        case .commit(let sha): return (open, .commit(sha))
+        case .staged: return (open, .staged)
+        case .unstaged: return (open, .unstaged)
+        case .worktree(let path, let staged): return (folder(path), staged ? .staged : .unstaged)
+        case .comparison(let path, let base): return (folder(path), .since(base))
+        }
+    }
 }
 
 enum CenterMode: Equatable {
@@ -109,6 +121,9 @@ final class RepoModel: ObservableObject, Identifiable {
     @Published private(set) var detail: CommitDetail?
     @Published var center = CenterMode.graph { didSet { if center != oldValue { loadCenter() } } }
     @Published private(set) var diff: FileDiff?
+    /// Syntax colours by line id, and both versions if the file is a picture. Always set just before `diff`.
+    private(set) var syntax: [Int: [SyntaxSpan]] = [:]
+    private(set) var pictures: PicturePair?
     @Published var selectedLines = Set<Int>()
     @Published private(set) var fileHistory: [Commit] = []
     @Published private(set) var blame: [BlameLine] = []
@@ -374,9 +389,17 @@ final class RepoModel: ObservableObject, Identifiable {
 
     private func loadCenter() {
         selectedLines = []
+        syntax = [:]
+        pictures = nil
         diff = nil
         conflict = nil
         reloadCenter()
+    }
+
+    static let hidesWhitespace = "hideWhitespace"
+    /// Loads the open diff again if it was made with the other whitespace setting.
+    func whitespaceSettingChanged() {
+        if case .diff = center { reloadCenter() }
     }
 
     private func reloadCenter() {
@@ -387,18 +410,23 @@ final class RepoModel: ObservableObject, Identifiable {
                 switch mode {
                 case .graph: break
                 case .diff(let target):
-                    let new: FileDiff
-                    switch target.source {
-                    case .commit(let sha): new = try await git.diff(commit: sha, file: target.file)
-                    case .staged: new = try await git.diff(workingFile: target.file, staged: true)
-                    case .unstaged: new = try await git.diff(workingFile: target.file, staged: false)
-                    case .worktree(let path, let staged):
-                        new = try await GitRepository(root: URL(fileURLWithPath: path)).diff(workingFile: target.file, staged: staged)
-                    case .comparison(let path, let base):
-                        new = try await GitRepository(root: URL(fileURLWithPath: path)).diff(target.file, since: base)
+                    let file = target.file
+                    let (git, comparison) = target.comparison(in: git)
+                    let new = try await git.diff(file, in: comparison, ignoringWhitespace: UserDefaults.standard.bool(forKey: Self.hidesWhitespace))
+                    guard !Task.isCancelled, center == mode, new != diff else { return }
+                    // Extras: if they can't be made, the diff is still worth showing.
+                    var pair: PicturePair?, colors: [Int: [SyntaxSpan]] = [:]
+                    if PicturePair.canShow(file.path), let data = try? await git.versions(of: file, in: comparison, converted: true, limit: PicturePair.sizeLimit) {
+                        pair = await Task.detached { PicturePair(old: data.old, new: data.new, of: file) }.value
+                    }
+                    if !new.hunks.isEmpty, Syntax.supports(file.path), let data = try? await git.versions(of: file, in: comparison, limit: Syntax.sizeLimit) {
+                        colors = await Task.detached { Syntax.colors(for: new, path: file.path, old: data.old, new: data.new) }.value
                     }
                     guard !Task.isCancelled, center == mode else { return }
-                    if new != diff { selectedLines = []; diff = new }
+                    selectedLines = []
+                    syntax = colors
+                    pictures = pair
+                    diff = new
                 case .conflict(let path):
                     let text = try String(contentsOf: git.root.appendingPathComponent(path), encoding: .utf8)
                     guard !Task.isCancelled, center == mode else { return }
@@ -542,7 +570,7 @@ final class RepoModel: ObservableObject, Identifiable {
     }
 
     func applyLines(_ action: GitRepository.LineAction, _ lines: Set<Int>) {
-        guard case .diff(let target) = center, let diff else { return }
+        guard case .diff(let target) = center, let diff, !diff.ignoresWhitespace else { return }
         let work = { [self] in
             let record = action == .discard ? UndoableAction("Discarded lines in “\(target.file.name)”", saves: .files([target.file.path])) : nil
             perform(action == .stage ? "Staging lines" : action == .unstage ? "Unstaging lines" : "Discarding lines", record: record) { [git] in
