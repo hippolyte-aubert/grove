@@ -73,7 +73,7 @@ struct RebaseView: View {
                 Spacer()
                 Button("Reset") { plan.reset() }.disabled(!canReset)
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Rebase") { dismiss(); model.rebase(plan) }.keyboardShortcut(.defaultAction).disabled(!plan.isChanged || plan.problem != nil)
+                Button("Rebase") { dismiss(); model.rebase(plan) }.prominentButton().keyboardShortcut(.defaultAction).disabled(!plan.isChanged || plan.problem != nil)
             }
         }
         .font(.system(size: 12)).padding(20).frame(width: 660, height: 600)

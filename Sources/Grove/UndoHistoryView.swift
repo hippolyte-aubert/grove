@@ -33,7 +33,7 @@ struct UndoHistoryView: View {
             HStack {
                 if let operation = model.operation { Text("Finish or abort the \(operation.rawValue) to undo something.").font(.system(size: 12)).foregroundStyle(Theme.secondary) }
                 Spacer()
-                Button("Done") { model.sheet = nil }.keyboardShortcut(.defaultAction)
+                Button("Done") { model.sheet = nil }.prominentButton().keyboardShortcut(.defaultAction)
             }
         }
         .padding(20).frame(width: 600, height: 520)

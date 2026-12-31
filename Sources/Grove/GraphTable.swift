@@ -6,6 +6,8 @@ import SwiftUI
 /// histories scroll smoothly.
 struct GraphTable: NSViewRepresentable {
     @ObservedObject var model: RepoModel
+    /// Room for the toolbar. Rows scroll through it.
+    var topInset: CGFloat = 0
 
     static let rowHeight: CGFloat = 30
     static let laneWidth: CGFloat = 20
@@ -49,6 +51,8 @@ struct GraphTable: NSViewRepresentable {
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets.top = topInset
         scroll.contentView.postsBoundsChangedNotifications = true
         let center = NotificationCenter.default
         center.addObserver(coordinator, selector: #selector(Coordinator.scrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
@@ -56,7 +60,14 @@ struct GraphTable: NSViewRepresentable {
         return scroll
     }
 
-    func updateNSView(_ view: NSScrollView, context: Context) { context.coordinator.update() }
+    func updateNSView(_ view: NSScrollView, context: Context) {
+        if view.contentInsets.top != topInset {
+            let isAtTop = view.contentView.bounds.minY <= -view.contentInsets.top
+            view.contentInsets.top = topInset
+            if isAtTop { view.contentView.scroll(to: NSPoint(x: view.contentView.bounds.minX, y: -topInset)); view.reflectScrolledClipView(view.contentView) }
+        }
+        context.coordinator.update()
+    }
 
     static func dismantleNSView(_ view: NSScrollView, coordinator: Coordinator) {
         NotificationCenter.default.removeObserver(coordinator)

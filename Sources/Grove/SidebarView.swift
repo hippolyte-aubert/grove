@@ -5,6 +5,8 @@ struct SidebarView: View {
     @ObservedObject var model: RepoModel
     @ObservedObject var account: AccountModel
     @State private var filter = ""
+    /// Room for the toolbar, which lies on top.
+    var topInset: CGFloat = 0
     @AppStorage("collapsedSections") private var collapsed = "tags"
 
     private func shown(_ name: String) -> Bool { filter.isEmpty || name.localizedCaseInsensitiveContains(filter) }
@@ -40,7 +42,7 @@ struct SidebarView: View {
                 .padding(.bottom, 12)
             }
         }
-        .background(Theme.panel)
+        .padding(.top, topInset).background(Theme.panel)
     }
 
     private func isCollapsed(_ id: String) -> Bool { filter.isEmpty && collapsed.split(separator: ",").contains(Substring(id.lowercased())) }
@@ -171,8 +173,9 @@ struct SidebarRow: View {
             if ahead > 0 { Text("\(ahead)↑").foregroundStyle(Theme.secondary).monospacedDigit() }
             if behind > 0 { Text("\(behind)↓").foregroundStyle(Theme.secondary).monospacedDigit() }
         }
-        .font(.system(size: 12)).padding(.leading, 26).padding(.trailing, 10).frame(height: 25)
-        .background(selected ? Theme.accent.opacity(0.2) : hovering ? Theme.border.opacity(0.5) : .clear)
+        .font(.system(size: 12)).padding(.leading, 20).padding(.trailing, 6).frame(height: 25)
+        .background(selected ? Theme.accent.opacity(0.2) : hovering ? Theme.border.opacity(0.5) : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .padding(.horizontal, 6)
         .contentShape(Rectangle())
     }
 }

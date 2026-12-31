@@ -16,7 +16,7 @@ struct SheetFrame<Content: View>: View {
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(button) { dismiss(); action() }.keyboardShortcut(.defaultAction).disabled(!enabled)
+                Button(button) { dismiss(); action() }.prominentButton().keyboardShortcut(.defaultAction).disabled(!enabled)
             }
         }
         .textFieldStyle(.roundedBorder).padding(20).frame(width: 440)
@@ -298,7 +298,7 @@ struct SignInView: View {
 
     private func primary(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Label(title, systemImage: "person.badge.key.fill").frame(maxWidth: .infinity) }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .prominentButton().controlSize(.large)
     }
 
     private func waiting(_ code: String, _ url: URL) -> some View {
@@ -306,7 +306,7 @@ struct SignInView: View {
             Text("Enter this code on GitHub:")
             Text(code).font(.system(size: 26, weight: .bold, design: .monospaced)).textSelection(.enabled)
             HStack {
-                Button("Copy Code and Open GitHub") { copyToClipboard(code); NSWorkspace.shared.open(url) }.buttonStyle(.borderedProminent)
+                Button("Copy Code and Open GitHub") { copyToClipboard(code); NSWorkspace.shared.open(url) }.prominentButton()
                 Button("Cancel") { account.cancelSignIn() }
             }
             HStack(spacing: 6) { ProgressView().controlSize(.mini); Text("Waiting for you to approve it…").foregroundStyle(Theme.secondary) }
@@ -418,7 +418,7 @@ struct GitLabSignInView: View {
         Button {
             if let server { gitlab.signIn(to: server, clientID: clientID.trimmingCharacters(in: .whitespaces), groupID: groupID.filter(\.isNumber)) }
         } label: { Label("Sign in with GitLab", systemImage: "person.badge.key.fill").frame(maxWidth: .infinity) }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .prominentButton().controlSize(.large)
             .disabled(server == nil || clientID.trimmingCharacters(in: .whitespaces).isEmpty)
         Text("Opens GitLab in your browser, where you sign in as usual, with your company's single sign-on if it has one.")
             .foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)

@@ -132,8 +132,8 @@ struct WorktreeDetailView: View {
                 Label(reason.isEmpty ? "Locked" : "Locked: \(reason)", systemImage: "lock").foregroundStyle(Theme.secondary).lineLimit(2)
             }
             HStack {
-                Button("Open in New Tab") { model.open(tree) }.buttonStyle(.borderedProminent).disabled(tree.isMissing)
-                Menu("Actions") { MenuItems(actions: Array(model.actions(for: tree).dropFirst())) }.fixedSize()
+                Button("Open in New Tab") { model.open(tree) }.prominentButton().disabled(tree.isMissing)
+                Menu("Actions") { MenuItems(actions: Array(model.actions(for: tree).dropFirst())) }.tint(Theme.text).fixedSize()
             }
             .padding(.top, 2)
         }

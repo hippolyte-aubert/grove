@@ -4,3 +4,5 @@ CLT=/Library/Developer/CommandLineTools
 if [ -z "${SDKROOT:-}" ] && [ "$(xcode-select -p 2>/dev/null)" = "$CLT" ] && [ -d "$CLT/SDKs/MacOSX26.sdk" ]; then
   export SDKROOT="$CLT/SDKs/MacOSX26.sdk"
 fi
+# Package.swift labels the app with this, so macOS gives it the current controls.
+export GROVE_SDK_VERSION="$(xcrun --sdk "${SDKROOT:-macosx}" --show-sdk-version)"

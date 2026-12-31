@@ -140,7 +140,7 @@ struct UpdateButton: View {
         switch updates.state {
         case .available(let update):
             Button { updates.offer(update) } label: { Label("Update to \(update.version)", systemImage: "arrow.down.circle.fill") }
-                .buttonStyle(.borderedProminent).controlSize(.small).padding(.trailing, 10).help("Install the new version of Grove")
+                .prominentButton().controlSize(.small).padding(.trailing, 10).help("Install the new version of Grove")
         case .installing(let update):
             HStack(spacing: 6) {
                 ProgressView(value: Double(updates.progress), total: 100).progressViewStyle(.linear).frame(width: 60).controlSize(.small)

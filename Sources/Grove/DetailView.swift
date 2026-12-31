@@ -39,8 +39,9 @@ struct FileRow: View {
                 Text("−\(d)").foregroundStyle(Theme.removed)
             }
         }
-        .font(.system(size: 12)).monospacedDigit().padding(.horizontal, 12).frame(height: 27)
-        .background(isOpen ? Theme.accent.opacity(0.22) : hovering ? Theme.border.opacity(0.5) : .clear)
+        .font(.system(size: 12)).monospacedDigit().padding(.horizontal, 6).frame(height: 27)
+        .background(isOpen ? Theme.accent.opacity(0.22) : hovering ? Theme.border.opacity(0.5) : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .padding(.horizontal, 6)
         .contentShape(Rectangle())
     }
 }
@@ -110,8 +111,9 @@ struct WorkingCopyView: View {
             Text(file.folder).foregroundStyle(Theme.secondary).lineLimit(1)
             Spacer()
         }
-        .font(.system(size: 12)).padding(.horizontal, 12).frame(height: 27)
-        .background(model.center == .conflict(file.path) ? Theme.accent.opacity(0.22) : .clear)
+        .font(.system(size: 12)).padding(.horizontal, 6).frame(height: 27)
+        .background(model.center == .conflict(file.path) ? Theme.accent.opacity(0.22) : .clear, in: RoundedRectangle(cornerRadius: 7))
+        .padding(.horizontal, 6)
         .contentShape(Rectangle()) }
         .buttonStyle(.plain)
         .contextMenu {
@@ -135,8 +137,8 @@ struct WorkingCopyView: View {
             }
             TextEditor(text: $model.message)
                 .font(.system(size: 13)).scrollContentBackground(.hidden).padding(6).focused($editing)
-                .background(Theme.background, in: RoundedRectangle(cornerRadius: 6))
-                .overlay { RoundedRectangle(cornerRadius: 6).stroke(editing ? Theme.accent : Theme.border) }
+                .background(Theme.background, in: RoundedRectangle(cornerRadius: 9))
+                .overlay { RoundedRectangle(cornerRadius: 9).stroke(editing ? Theme.accent : Theme.border) }
                 .overlay(alignment: .topLeading) {
                     if model.message.isEmpty {
                         Text("Summary, then an optional description").foregroundStyle(Theme.secondary).font(.system(size: 13))
@@ -149,7 +151,7 @@ struct WorkingCopyView: View {
                     .fixedSize().help("Replace the last commit instead of adding a new one")
                 Spacer()
                 Button(commitTitle) { model.commit() }
-                    .buttonStyle(.borderedProminent).keyboardShortcut(.return, modifiers: .command).disabled(!model.canCommit)
+                    .prominentButton().keyboardShortcut(.return, modifiers: .command).disabled(!model.canCommit)
                     .help("Commit (⌘↩)")
                 Menu { Button("Commit and Push") { model.commit(thenPush: true) }.disabled(!model.canCommit || model.defaultRemote == nil) } label: { EmptyView() }
                     .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("More commit options")
@@ -203,7 +205,7 @@ struct CommitDetailView: View {
                 }
                 .frame(maxHeight: 230).fixedSize(horizontal: false, vertical: true)
                 SectionBar(title: count == 1 ? "1 changed file" : "\(count) changed files") {
-                    Menu("Actions") { MenuItems(actions: model.actions(for: commit)) }.fixedSize()
+                    Menu("Actions") { MenuItems(actions: model.actions(for: commit)) }.tint(Theme.text).fixedSize()
                 }
                 ScrollView {
                     LazyVStack(spacing: 0) {

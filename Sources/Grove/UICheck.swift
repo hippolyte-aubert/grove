@@ -6,7 +6,7 @@ import GroveCore
 /// events through the real window and saves snapshots, without taking over the screen.
 ///
 ///     click X Y | dclick X Y | hold X Y | type TEXT | fill TEXT | key return|escape|LETTER | cmd LETTER | menu Title > Item | front TITLE | history PATH | blame PATH | action TITLE [> TITLE] | branch NAME > TITLE | redraw COUNT |
-///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | file PATH > TITLE | gitlab SERVER TOKEN | bottom | wait SECONDS | shot NAME | dark | light
+///     drag X Y X Y | press DIALOG BUTTON | pick MENU ITEM | file PATH > TITLE | gitlab SERVER TOKEN | bottom | size W H | selected | wait SECONDS | shot NAME | dark | light
 ///
 /// Coordinates start at the top-left of the frontmost sheet, or of the main window.
 @MainActor
@@ -101,6 +101,13 @@ enum UICheck {
                 let parts = argument.split(separator: " ").map(String.init)
                 if parts.count == 2, let server = GitLabServer(parts[0]) { AppModel.shared.account.gitlab.signIn(to: server, token: parts[1]) }
                 await pause(1)
+            case "size":
+                let n = argument.split(separator: " ").compactMap { Double($0) }
+                if n.count == 2 { window.setContentSize(NSSize(width: n[0], height: n[1])) }
+                await pause(0.6)
+            case "selected":
+                if case .commit(let sha)? = AppModel.shared.active?.selection { print("selected:", AppModel.shared.active?.commits.first { $0.sha == sha }?.subject ?? sha) }
+                else { print("selected: not a commit") }
             case "wait": await pause(Double(argument) ?? 1)
             case "dark": NSApp.appearance = NSAppearance(named: .darkAqua); await pause(0.4)
             case "light": NSApp.appearance = NSAppearance(named: .aqua); await pause(0.4)

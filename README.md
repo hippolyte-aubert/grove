@@ -9,7 +9,7 @@ A native Mac Git client with a GitKraken-style commit graph, and sign-in for Git
 
 ## Install
 
-Download the zip from the [latest release](https://github.com/hippolyte-aubert/grove/releases/latest), unzip it and move Grove to Applications. It runs on Apple silicon and Intel Macs with macOS 14 or later, and needs `git`, which comes with Apple's Command Line Tools (`xcode-select --install`).
+Download the zip from the [latest release](https://github.com/hippolyte-aubert/grove/releases/latest), unzip it and move Grove to Applications. It runs on Apple silicon and Intel Macs with macOS 14 or later, and needs `git`, which comes with Apple's Command Line Tools (`xcode-select --install`). On macOS 26 and later it uses Liquid Glass; earlier versions get the same layout with solid buttons and bars.
 
 Grove isn't notarized by Apple, so macOS blocks it the first time. Try to open it once, then go to **System Settings → Privacy & Security** and click **Open Anyway**. Or build it yourself, which avoids the warning.
 
@@ -24,7 +24,7 @@ Every update is signed with a private key that isn't on GitHub. Grove refuses to
     scripts/build-app.sh
     open dist/Grove.app
 
-You need Apple's Command Line Tools. Full Xcode isn't required, and there are no third-party dependencies.
+You need Apple's Command Line Tools with the macOS 26 SDK or later. Full Xcode isn't required, and there are no third-party dependencies.
 
 ## What it does
 

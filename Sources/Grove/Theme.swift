@@ -27,6 +27,8 @@ enum Theme {
     static let text = Color(nsColor: nsText)
     static let secondary = Color(nsColor: nsSecondary)
     static let accent = Color(nsColor: nsAccent)
+    /// The accent behind white text.
+    static let fill = Color(nsColor: dynamic(0x0B7F79, 0x16857D))
     static let added = Color(nsColor: nsAdded)
     static let removed = Color(nsColor: nsRemoved)
     static let warning = Color(nsColor: dynamic(0xA96200, 0xF0B04C))

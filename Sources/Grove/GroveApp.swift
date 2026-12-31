@@ -27,7 +27,7 @@ struct GroveApp: App {
             CommandGroup(replacing: .newItem) { FileCommands(app: app) }
             CommandMenu("Repository") { RepositoryCommands(app: app) }
         }
-        Settings { SettingsView(account: app.account) }
+        Settings { SettingsView(account: app.account).tint(Theme.accent).glassButtons() }
     }
 
     private func applyAppearance() {
@@ -96,8 +96,8 @@ struct RootView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .background(Theme.background).foregroundStyle(Theme.text).tint(Theme.accent)
-        .sheet(isPresented: $app.showClone) { CloneView(app: app, account: account) }
+        .background(Theme.background).foregroundStyle(Theme.text).tint(Theme.accent).glassButtons()
+        .sheet(isPresented: $app.showClone) { CloneView(app: app, account: account).glassButtons() }
         .alert("That didn't work", isPresented: Binding(get: { app.error != nil && !app.showClone }, set: { if !$0 { app.error = nil } })) {
             Button("OK") {}
         } message: { Text(app.error ?? "") }
@@ -146,9 +146,10 @@ struct TabButton: View {
                 .buttonStyle(.borderless).opacity(hovering || active ? 1 : 0).accessibilityLabel("Close \(title)")
         }
         .fontWeight(active ? .semibold : .regular).foregroundStyle(active ? Theme.text : Theme.secondary)
-        .padding(.horizontal, 12).frame(height: 30).frame(maxWidth: 200)
-        .background(active ? Theme.panel : hovering ? Theme.border.opacity(0.4) : .clear, in: UnevenRoundedRectangle(topLeadingRadius: 7, topTrailingRadius: 7))
-        .frame(maxHeight: .infinity, alignment: .bottom).fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 12).frame(height: 27).frame(maxWidth: 200)
+        .background(hovering && !active ? Theme.border.opacity(0.4) : .clear, in: Capsule())
+        .glassSurface(13.5, isActive: active)
+        .frame(maxHeight: .infinity).fixedSize(horizontal: true, vertical: false)
         .onHover { hovering = $0 }
     }
 }
@@ -212,8 +213,8 @@ struct StartView: View {
                 VStack(alignment: .leading, spacing: 1) { Text(title).fontWeight(.semibold); Text(detail).font(.system(size: 11)).foregroundStyle(Theme.secondary) }
                 Spacer()
             }
-            .padding(10).background(Theme.panel, in: RoundedRectangle(cornerRadius: 8))
-            .overlay { RoundedRectangle(cornerRadius: 8).stroke(Theme.border) }.contentShape(Rectangle())
+            .padding(10).background(Theme.panel, in: RoundedRectangle(cornerRadius: 12))
+            .overlay { RoundedRectangle(cornerRadius: 12).stroke(Theme.border) }.contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }

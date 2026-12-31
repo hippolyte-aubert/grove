@@ -5,20 +5,26 @@ struct RepoView: View {
     @ObservedObject var model: RepoModel
     @ObservedObject var account: AccountModel
     @FocusState private var searching: Bool
+    @State private var sidebarWidth: CGFloat = 230
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar
-            if let operation = model.operation { banner(operation) }
             HSplitView {
-                SidebarView(model: model, account: account).frame(minWidth: 170, idealWidth: 230, maxWidth: 420)
+                SidebarView(model: model, account: account, topInset: topInset).frame(minWidth: 170, idealWidth: 230, maxWidth: 420)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { sidebarWidth = $0 }
                 center.frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity).layoutPriority(1)
                 // One stable child: swapping the pane itself would make the split view resize the others.
-                ZStack { detail }.frame(minWidth: 280, idealWidth: 340, maxWidth: 560, maxHeight: .infinity)
+                ZStack { detail }.padding(.top, topInset).background(Theme.panel).frame(minWidth: 280, idealWidth: 340, maxWidth: 560, maxHeight: .infinity)
+            }
+            .overlay(alignment: .top) {
+                VStack(spacing: 0) {
+                    toolbar
+                    if let operation = model.operation { banner(operation) }
+                }
             }
             statusBar
         }
-        .sheet(item: $model.sheet) { RepoSheetView(sheet: $0, model: model, account: account) }
+        .sheet(item: $model.sheet) { RepoSheetView(sheet: $0, model: model, account: account).glassButtons() }
         .alert(model.confirmation?.title ?? "", isPresented: Binding(get: { model.confirmation != nil }, set: { if !$0 { model.confirmation = nil } }),
                presenting: model.confirmation) { item in
             ForEach(Array(item.choices.enumerated()), id: \.offset) { _, choice in
@@ -31,48 +37,70 @@ struct RepoView: View {
 
     // MARK: Toolbar
 
+    private static let toolbarHeight: CGFloat = 60, bannerHeight: CGFloat = 42
+    private var topInset: CGFloat { Self.toolbarHeight + (model.operation == nil ? 0 : Self.bannerHeight) }
+
     private var toolbar: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(model.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                Menu {
-                    ForEach(model.localBranches) { ref in
-                        Button { model.checkout(ref) } label: { if ref.isHead { Label(ref.name, systemImage: "checkmark") } else { Text(ref.name + (model.worktree(using: ref) == nil ? "" : " (open its worktree)")) } }.disabled(ref.isHead)
-                    }
-                    Divider()
-                    Button("New Branch…") { model.sheet = .createBranch(at: nil) }
-                } label: {
-                    Label(model.status.branch ?? "Detached at \(model.status.headSha?.prefix(7) ?? "")", systemImage: "arrow.triangle.branch").lineLimit(1)
-                }
-                .menuStyle(.borderlessButton).font(.system(size: 12)).fixedSize()
+                // Hugs its name, but cuts a long one off instead of running into the buttons.
+                ViewThatFits(in: .horizontal) { branchMenu.fixedSize(); branchMenu }
             }
-            .padding(.trailing, 14)
-            Group {
-                tool("Fetch", "arrow.down.circle.dotted", "Download new commits without changing your files") { model.fetch() }
-                tool("Pull", "arrow.down.to.line", "Bring in remote commits (⇧⌘L)", badge: model.status.behind) { model.pull() }
-                    .contextMenu {
-                        Button("Pull (Fast-Forward Only)") { model.pull(.fastForward) }
-                        Button("Pull and Merge") { model.pull(.merge) }
-                        Button("Pull and Rebase") { model.pull(.rebase) }
-                    }
-                tool("Push", "arrow.up.to.line", "Send your commits (⇧⌘P)", badge: model.status.ahead) { model.push() }
-                    .contextMenu {
-                        if let head = model.headBranch { Button("Force Push…", role: .destructive) { model.confirmForcePush(head) } }
-                    }
-                Theme.border.frame(width: 1, height: 28).padding(.horizontal, 6)
-                tool("Branch", "arrow.triangle.branch", "New branch (⌘B)") { model.sheet = .createBranch(at: nil) }
-                tool("Stash", "tray.and.arrow.down", "Set your changes aside", enabled: !model.status.isClean) { model.sheet = .stash() }
-                tool("Pop", "tray.and.arrow.up", "Restore the latest stash", enabled: !model.stashes.isEmpty) { if let s = model.stashes.first { model.pop(s) } }
-                tool("Undo", "arrow.uturn.backward", "Undo your last action", enabled: model.operation == nil && (model.status.headSha != nil || !model.history.isEmpty)) { model.undo() }
-                tool("History", "clock.arrow.circlepath", "See recent actions and take them back (⌥⌘Z)") { model.sheet = .history }
+            // Over the sidebar, so the buttons start where the graph does.
+            .frame(width: max(sidebarWidth - 12, 120), alignment: .leading)
+            GlassGroup {
+                HStack(spacing: 8) { tools }
             }
             .disabled(model.busy != nil)
             Spacer(minLength: 12)
             searchField
         }
-        .padding(.horizontal, 14).frame(height: 56)
-        .background(Theme.panel)
-        .overlay(alignment: .bottom) { Theme.border.frame(height: 1) }
+        .padding(.horizontal, 14).frame(height: Self.toolbarHeight)
+        // Catches clicks between the buttons, which would otherwise reach the rows underneath.
+        .background { WindowDragArea() }
+        .background { if !ToolbarBackdrop.isClear { Theme.panel.overlay(alignment: .bottom) { Theme.border.frame(height: 1) } } }
+    }
+
+    private var branchMenu: some View {
+        Menu {
+            ForEach(model.localBranches) { ref in
+                Button { model.checkout(ref) } label: { if ref.isHead { Label(ref.name, systemImage: "checkmark") } else { Text(ref.name + (model.worktree(using: ref) == nil ? "" : " (open its worktree)")) } }.disabled(ref.isHead)
+            }
+            Divider()
+            Button("New Branch…") { model.sheet = .createBranch(at: nil) }
+        } label: {
+            Label(model.status.branch ?? "Detached at \(model.status.headSha?.prefix(7) ?? "")", systemImage: "arrow.triangle.branch").lineLimit(1)
+        }
+        .menuStyle(.borderlessButton).font(.system(size: 12))
+    }
+
+    @ViewBuilder private var tools: some View {
+        HStack(spacing: 0) {
+            tool("Fetch", "arrow.down.circle.dotted", "Download new commits without changing your files") { model.fetch() }
+            tool("Pull", "arrow.down.to.line", "Bring in remote commits (⇧⌘L)", badge: model.status.behind) { model.pull() }
+                .contextMenu {
+                    Button("Pull (Fast-Forward Only)") { model.pull(.fastForward) }
+                    Button("Pull and Merge") { model.pull(.merge) }
+                    Button("Pull and Rebase") { model.pull(.rebase) }
+                }
+            tool("Push", "arrow.up.to.line", "Send your commits (⇧⌘P)", badge: model.status.ahead) { model.push() }
+                .contextMenu {
+                    if let head = model.headBranch { Button("Force Push…", role: .destructive) { model.confirmForcePush(head) } }
+                }
+        }
+        .glassSurface(14)
+        HStack(spacing: 0) {
+            tool("Branch", "arrow.triangle.branch", "New branch (⌘B)") { model.sheet = .createBranch(at: nil) }
+            tool("Stash", "tray.and.arrow.down", "Set your changes aside", enabled: !model.status.isClean) { model.sheet = .stash() }
+            tool("Pop", "tray.and.arrow.up", "Restore the latest stash", enabled: !model.stashes.isEmpty) { if let s = model.stashes.first { model.pop(s) } }
+        }
+        .glassSurface(14)
+        HStack(spacing: 0) {
+            tool("Undo", "arrow.uturn.backward", "Undo your last action", enabled: model.operation == nil && (model.status.headSha != nil || !model.history.isEmpty)) { model.undo() }
+            tool("History", "clock.arrow.circlepath", "See recent actions and take them back (⌥⌘Z)") { model.sheet = .history }
+        }
+        .glassSurface(14)
     }
 
     private func tool(_ title: String, _ icon: String, _ help: String, badge: Int = 0, enabled: Bool = true, action: @escaping () -> Void) -> some View {
@@ -91,9 +119,9 @@ struct RepoView: View {
                 Button { model.nextMatch() } label: { Image(systemName: "chevron.down") }.accessibilityLabel("Next match")
             }
         }
-        .buttonStyle(.borderless).font(.system(size: 12)).padding(.horizontal, 9).frame(width: 250, height: 28)
-        .background(Theme.background, in: RoundedRectangle(cornerRadius: 6))
-        .overlay { RoundedRectangle(cornerRadius: 6).stroke(searching ? Theme.accent : Theme.border) }
+        .buttonStyle(.borderless).font(.system(size: 12)).padding(.horizontal, 12).frame(minWidth: 110, maxWidth: 250).frame(height: 32)
+        .glassSurface(16)
+        .overlay { RoundedRectangle(cornerRadius: 16).stroke(searching ? Theme.accent : .clear) }
         .background { Button("") { searching = true }.keyboardShortcut("f").opacity(0).accessibilityHidden(true) }
     }
 
@@ -114,28 +142,30 @@ struct RepoView: View {
             Spacer()
             Button("Abort…") { model.abortOperation() }
             if operation != .merge { Button("Skip Commit") { model.skipOperation() } }
-            Button("Continue") { model.continueOperation() }.buttonStyle(.borderedProminent).disabled(left > 0)
+            Button("Continue") { model.continueOperation() }.prominentButton().disabled(left > 0)
         }
-        .font(.system(size: 12)).disabled(model.busy != nil).padding(.horizontal, 14).frame(height: 42)
-        .background(Theme.warning.opacity(0.14))
+        .font(.system(size: 12)).disabled(model.busy != nil).padding(.horizontal, 14).frame(height: Self.bannerHeight)
+        .background(Theme.warning.opacity(0.14)).background(Theme.panel)
         .overlay(alignment: .bottom) { Theme.border.frame(height: 1) }
     }
 
     @ViewBuilder private var center: some View {
         // The graph stays alive underneath so its scroll position survives opening a diff.
         ZStack {
-            if !model.loaded { ProgressView() }
+            if !model.loaded { ProgressView().padding(.top, topInset) }
             else if model.rows.isEmpty {
                 Placeholder(icon: "point.topleft.down.to.point.bottomright.curvepath", title: "No commits yet",
-                            message: "Add files to this folder, then stage and commit them to start the history.")
-            } else { GraphTable(model: model).opacity(model.center == .graph ? 1 : 0).allowsHitTesting(model.center == .graph) }
-            switch model.center {
+                            message: "Add files to this folder, then stage and commit them to start the history.").padding(.top, topInset)
+            } else { GraphTable(model: model, topInset: topInset).opacity(model.center == .graph ? 1 : 0).allowsHitTesting(model.center == .graph) }
+            Group { switch model.center {
             case .graph: EmptyView()
             case .diff(let target): DiffView(model: model, target: target)
             case .conflict(let path): ConflictView(model: model, path: path)
             case .history(let path): HistoryView(model: model, path: path)
             case .blame(let path, _): BlameView(model: model, path: path)
-            }
+            } }
+            .padding(.top, topInset)
+            if ToolbarBackdrop.isClear, model.center == .graph { ToolbarBackdrop().frame(height: topInset).frame(maxHeight: .infinity, alignment: .top) }
         }
         .background(Theme.background)
     }
@@ -191,7 +221,7 @@ struct ToolButton: View {
                 Text(title).font(.system(size: 11))
             }
             .frame(width: 54, height: 44)
-            .background(hovering && enabled ? Theme.border.opacity(0.6) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .background(hovering && enabled ? Theme.border.opacity(0.6) : .clear, in: RoundedRectangle(cornerRadius: 11).inset(by: 3))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain).opacity(enabled ? 1 : 0.4).onHover { hovering = $0 }

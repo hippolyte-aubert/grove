@@ -106,7 +106,7 @@ struct DiffView: View {
         let button = Button { hidesWhitespace.toggle() } label: { Image(systemName: "space") }
             .help(hidesWhitespace ? "Show whitespace changes" : "Hide whitespace changes")
             .accessibilityLabel("Hide whitespace changes").accessibilityAddTraits(hidesWhitespace ? .isSelected : [])
-        if hidesWhitespace { button.buttonStyle(.borderedProminent) } else { button }
+        if hidesWhitespace { button.prominentButton() } else { button }
     }
 
     private var whitespaceNote: some View {
@@ -126,7 +126,7 @@ struct DiffView: View {
             Button("Unstage \(noun)") { model.applyLines(.unstage, model.selectedLines) }
         } else {
             Button("Discard \(noun)…") { model.applyLines(.discard, model.selectedLines) }
-            Button("Stage \(noun)") { model.applyLines(.stage, model.selectedLines) }.buttonStyle(.borderedProminent)
+            Button("Stage \(noun)") { model.applyLines(.stage, model.selectedLines) }.prominentButton()
         }
     }
 
@@ -340,7 +340,7 @@ struct ConflictView: View {
                 }
                 Button("Open in Editor") { NSWorkspace.shared.open(model.git.root.appendingPathComponent(path)) }
                 Button("Save and Mark Resolved") { model.saveConflict(path) }
-                    .buttonStyle(.borderedProminent).disabled(model.conflict?.isResolved != true || model.conflict?.conflicts.isEmpty == true)
+                    .prominentButton().disabled(model.conflict?.isResolved != true || model.conflict?.conflicts.isEmpty == true)
             }
             if let file = model.conflict {
                 if file.conflicts.isEmpty {
