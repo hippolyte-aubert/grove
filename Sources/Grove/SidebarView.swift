@@ -52,25 +52,23 @@ struct SidebarView: View {
         collapsed = set.sorted().joined(separator: ",")
     }
 
-    private func section<C: View>(_ title: String, _ icon: String, count: Int, add: @escaping () -> Void, @ViewBuilder content: () -> C) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 6) {
-                Button { toggle(title) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: isCollapsed(title) ? "chevron.right" : "chevron.down").font(.system(size: 8, weight: .bold)).frame(width: 10)
-                        Image(systemName: icon).frame(width: 16)
-                        Text(title).fontWeight(.semibold)
-                        Text("\(count)").foregroundStyle(Theme.secondary).monospacedDigit()
-                        Spacer(minLength: 0)
-                    }.contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Button(action: add) { Image(systemName: "plus") }.buttonStyle(.borderless).help("New…").accessibilityLabel("New \(title)")
+    /// Not wrapped in a stack of its own, so the list builds only the rows that can be seen.
+    @ViewBuilder private func section<C: View>(_ title: String, _ icon: String, count: Int, add: @escaping () -> Void, @ViewBuilder content: () -> C) -> some View {
+        HStack(spacing: 6) {
+            Button { toggle(title) } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isCollapsed(title) ? "chevron.right" : "chevron.down").font(.system(size: 8, weight: .bold)).frame(width: 10)
+                    Image(systemName: icon).frame(width: 16)
+                    Text(title).fontWeight(.semibold)
+                    Text("\(count)").foregroundStyle(Theme.secondary).monospacedDigit()
+                    Spacer(minLength: 0)
+                }.contentShape(Rectangle())
             }
-            .font(.system(size: 12)).padding(.horizontal, 10).frame(height: 30)
-            if !isCollapsed(title) { content() }
+            .buttonStyle(.plain)
+            Button(action: add) { Image(systemName: "plus") }.buttonStyle(.borderless).help("New…").accessibilityLabel("New \(title)")
         }
-        .padding(.top, 6)
+        .font(.system(size: 12)).padding(.horizontal, 10).frame(height: 30).padding(.top, 6)
+        if !isCollapsed(title) { content() }
     }
 
     private func refRow(_ ref: Ref, title: String) -> some View {

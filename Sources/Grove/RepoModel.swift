@@ -158,6 +158,9 @@ final class RepoModel: ObservableObject, Identifiable {
     private var watcher: FileWatcher?, worktreeWatcher: FileWatcher?
     private var watchedWorktrees: [String] = []
     private var worktreeTask: Task<Void, Never>?, worktreesStale = false
+    /// Changed files nobody has looked at yet. `everythingChanged` is for when macOS couldn't list them.
+    private var changedPaths = Set<String>(), everythingChanged = false
+    private var changeTask: Task<Void, Never>?
     private var comparisonTask: Task<Void, Never>?
     private var refreshing = false, refreshWaiters: [CheckedContinuation<Void, Never>] = []
     private var centerTask: Task<Void, Never>?, detailTask: Task<Void, Never>?, noticeTask: Task<Void, Never>?
@@ -189,8 +192,8 @@ final class RepoModel: ObservableObject, Identifiable {
         var paths = [git.root.path]
         // A linked worktree shares its branches with the main folder, so watch the git data there.
         if let dir = try? await git.commonDirectory(), !dir.path.hasPrefix(git.root.path + "/") { paths.append(dir.path) }
-        watcher = FileWatcher(paths: paths) { [weak self] in
-            Task { @MainActor in await self?.refresh() }
+        watcher = FileWatcher(paths: paths) { [weak self] paths in
+            Task { @MainActor in self?.filesChanged(paths) }
         }
         await loadHostedData()
         fetchLoop = Task { [weak self] in
@@ -228,6 +231,28 @@ final class RepoModel: ObservableObject, Identifiable {
         refreshing = false
     }
 
+    /// Catches up with files changed by other programs: at once after a quiet spell, and with
+    /// pauses while they keep coming.
+    private func filesChanged(_ paths: Set<String>?) {
+        if let paths { changedPaths.formUnion(paths) } else { everythingChanged = true }
+        guard changeTask == nil else { return }
+        changeTask = Task { [weak self] in
+            while let self, self.everythingChanged || !self.changedPaths.isEmpty {
+                let start = Date(), paths = self.changedPaths, everything = self.everythingChanged
+                (self.changedPaths, self.everythingChanged) = ([], false)
+                let scope = everything ? ChangeScope(repository: true, worktrees: true) : await self.git.scope(of: paths, worktrees: self.otherWorktrees)
+                if scope.repository { await self.refresh() } else if scope.worktrees { self.updateWorktreeStatus() }
+                await Self.rest(after: start)
+            }
+            self?.changeTask = nil
+        }
+    }
+
+    /// Several times as long as the work since `start` took, within reason.
+    private static func rest(after start: Date) async {
+        try? await Task.sleep(for: .seconds(min(max(1, Date().timeIntervalSince(start) * 5), 10)))
+    }
+
     private func reload() async {
         do {
             async let newRefs = git.refs()
@@ -257,17 +282,18 @@ final class RepoModel: ObservableObject, Identifiable {
             }
             if refs != self.refs || status != self.status || worktrees != self.worktrees { graphVersion += 1 }
             logKey = key
-            commits = newCommits
-            self.refs = refs
-            refsBySha = Dictionary(grouping: refs, by: \.sha)
-            self.status = status
-            self.stashes = stashes
-            self.remotes = remotes
-            self.worktrees = worktrees
-            if history != self.history { self.history = history }
-            otherWorktrees = others
-            operation = gitDirectory.flatMap(GitRepository.ongoingOperation)
-            loaded = true
+            if historyChanged { commits = newCommits }
+            if refs != self.refs { refsBySha = Dictionary(grouping: refs, by: \.sha) }
+            // Setting any of these redraws the window, even to the same value.
+            update(\.refs, refs)
+            update(\.status, status)
+            update(\.stashes, stashes)
+            update(\.remotes, remotes)
+            update(\.worktrees, worktrees)
+            update(\.history, history)
+            update(\.otherWorktrees, others)
+            update(\.operation, gitDirectory.flatMap(GitRepository.ongoingOperation))
+            update(\.loaded, true)
             if historyChanged { updateMatches() }
             fixSelection()
             refreshCenter()
@@ -277,6 +303,10 @@ final class RepoModel: ObservableObject, Identifiable {
             loaded = true
             show(error: error, title: "Couldn't read this repository")
         }
+    }
+
+    private func update<Value: Equatable>(_ property: ReferenceWritableKeyPath<RepoModel, Value>, _ value: Value) {
+        if self[keyPath: property] != value { self[keyPath: property] = value }
     }
 
     func loadMore() {
@@ -332,8 +362,8 @@ final class RepoModel: ObservableObject, Identifiable {
         let paths = otherWorktrees.filter { !$0.isMissing }.map(\.path).filter { !$0.hasPrefix(git.root.path + "/") }
         guard paths != watchedWorktrees else { return }
         watchedWorktrees = paths
-        worktreeWatcher = paths.isEmpty ? nil : FileWatcher(paths: paths) { [weak self] in
-            Task { @MainActor in self?.updateWorktreeStatus() }
+        worktreeWatcher = paths.isEmpty ? nil : FileWatcher(paths: paths) { [weak self] paths in
+            Task { @MainActor in self?.filesChanged(paths) }
         }
     }
 
@@ -348,7 +378,7 @@ final class RepoModel: ObservableObject, Identifiable {
                 self.worktreesStale = false
                 let start = Date()
                 await self.readWorktreeStatus()
-                try? await Task.sleep(for: .seconds(max(1, Date().timeIntervalSince(start) * 5)))
+                await Self.rest(after: start)
             }
             self?.worktreeTask = nil
         }
